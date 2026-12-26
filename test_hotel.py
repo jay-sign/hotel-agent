@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 import unittest
 
-from hotel_agent import HotelAgent, HotelApi, finished
+from hotel_agent import HotelAgent, HotelApi, finished, minutes
 from policy import choose_assignments, enforce_no_refund_promise, message_policy, room_cost
 
 
@@ -94,6 +94,13 @@ class PolicyTests(unittest.TestCase):
         self.assertTrue(finished({"day_finished": True}))
         self.assertTrue(finished({"status": "completed"}))
         self.assertFalse(finished({"status": "running", "done": False}))
+
+    def test_minutes_handles_12h_ampm(self):
+        self.assertEqual(minutes("6:05pm"), 18 * 60 + 5)
+        self.assertEqual(minutes("7:25PM"), 19 * 60 + 25)
+        self.assertEqual(minutes("12:30am"), 30)
+        self.assertEqual(minutes("12:00pm"), 12 * 60)
+        self.assertEqual(minutes("09:45"), 9 * 60 + 45)
 
 
 class IntegrationTests(unittest.TestCase):
@@ -195,8 +202,78 @@ class IntegrationTests(unittest.TestCase):
         self.assertTrue(replies[0]["escalate"])
         self.assertIn(("/assign", {"booking_id": "new", "room": 101}), applied)
         self.assertIn(("/repair", {"room": 101}), applied)
+        self.assertIn(("/clean", {"room": 102}), applied)
         self.assertNotIn(("/clean", {"room": 201}), applied)
         self.assertNotIn(("/clean", {"room": 202}), applied)
+
+    def test_paginated_bookings_waiting_checkpoint_and_reply_503_retry(self):
+        reply_calls = []
+
+        class PagedMock(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def respond(self, payload, status=200):
+                raw = json.dumps({"hotel_time": "12:00", **payload}).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                if self.path == "/bookings":
+                    self.respond({"page": 1, "pages": 2, "bookings": [{"booking_id": "P1", "room_type": "single"}]})
+                elif self.path == "/bookings?page=2":
+                    self.respond({"page": 2, "pages": 2, "bookings": [{"booking_id": "P2", "room_type": "double"}]})
+                elif self.path.startswith("/events"):
+                    self.respond({"events": [
+                        {"event_id": "E1", "type": "guest.arrived", "occurred_at": "11:55", "data": {"booking_id": "P2"}},
+                        {"event_id": "E2", "type": "message.received", "occurred_at": "11:56",
+                         "data": {"message_id": "M1", "booking_id": "P2", "text": "What time is breakfast?"}},
+                    ], "next": 2})
+                elif self.path == "/rooms":
+                    self.respond({"rooms": [room(203, "double")]})
+                else:
+                    self.respond({}, 410)
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if self.path == "/reply":
+                    reply_calls.append(body["message_id"])
+                    if len(reply_calls) == 1:
+                        self.respond({"error": "temporary outage"}, 503)
+                        return
+                self.respond({"ok": True})
+
+        with TemporaryDirectory() as tmpdir, ThreadingHTTPServer(("127.0.0.1", 0), PagedMock) as srv:
+            ckpt = Path(tmpdir) / ".hotel_state.json"
+            Thread(target=srv.serve_forever, daemon=True).start()
+            try:
+                api = HotelApi("k", f"http://127.0.0.1:{srv.server_port}")
+                a1 = HotelAgent(api, checkpoint_path=ckpt)
+                a1.refresh_bookings()
+                self.assertIn("P1", a1.bookings)
+                self.assertIn("P2", a1.bookings)
+                a1.poll_events()
+                # First /reply hits 503 -> must schedule retry, not permanently abandon.
+                a1.reply()
+                self.assertNotIn("M1", a1.replied)
+                self.assertNotIn("M1", a1.uncertain_replies)
+                a1.cooldown.clear()
+                a1.reply()
+                self.assertIn("M1", a1.replied)
+                self.assertEqual(reply_calls, ["M1", "M1"])
+                # Save checkpoint while P2 is waiting -> restart must restore waiting P2!
+                a1.save_checkpoint(force=True)
+                a2 = HotelAgent(api, checkpoint_path=ckpt)
+                self.assertTrue(a2.load_checkpoint())
+                self.assertIn("P2", a2.waiting)
+                # HTTP 410 marks day finished cleanly instead of crashing.
+                a2.read("status", a2.refresh_status)
+                self.assertTrue(a2.last_status.get("finished"))
+            finally:
+                srv.shutdown()
 
 
 if __name__ == "__main__":

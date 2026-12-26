@@ -233,6 +233,7 @@ class HotelAgent:
             "uncertain_replies": sorted(self.uncertain_replies),
             "cancelled": sorted(self.cancelled),
             "bookings": self.bookings,
+            "waiting": {str(k): int(v) for k, v in self.waiting.items()},
             "staying": {str(k): int(v) for k, v in self.staying.items()},
             "dirty_since": {str(k): int(v) for k, v in self.dirty_since.items()},
             "repairs": {str(k): [int(v[0]), bool(v[1])] for k, v in self.repairs.items()},
@@ -282,6 +283,9 @@ class HotelAgent:
         self.uncertain_replies = set(data.get("uncertain_replies", []))
         self.cancelled = set(data.get("cancelled", []))
         self.bookings = {str(k): dict(v) for k, v in (data.get("bookings") or {}).items() if isinstance(v, dict)}
+        self.waiting = {str(k): int(v) for k, v in (data.get("waiting") or {}).items()}
+        for k in self.waiting:
+            self.arrival_real_time.setdefault(k, time.monotonic())
         self.staying = {str(k): int(v) for k, v in (data.get("staying") or {}).items()}
         self.dirty_since = {int(k): int(v) for k, v in (data.get("dirty_since") or {}).items()}
         self.repairs = {int(k): (int(v[0]), bool(v[1])) for k, v in (data.get("repairs") or {}).items()}
@@ -417,6 +421,7 @@ class HotelAgent:
             if key not in self.cancelled:
                 self.waiting.setdefault(key, occurred)
                 self.arrival_real_time.setdefault(key, time.monotonic())
+                self._mark_state_changed()
             self.rooms_due = True
             if not self.bookings.get(key, {}).get("room_type"):
                 self.bookings_due = True
@@ -695,6 +700,7 @@ class HotelAgent:
             elif result == "uncertain":
                 retries = self.reply_retries.get(key, 0) + 1
                 self.reply_retries[key] = retries
+                # Retry transient 5xx/connection faults safely on /reply (if already applied, 409/400 closes it).
                 if retries < 3:
                     # Wait briefly then retry; if the server already applied it, 409/400 closes it safely.
                     self.cooldown[("/reply", key)] = time.monotonic() + 3
@@ -972,6 +978,9 @@ class HotelAgent:
             self.read_failures.pop(name, None)
             return result
         except ApiError as error:
+            if error.status == 410:
+                self.last_status = {**self.last_status, "finished": True}
+                return None
             if error.status in {401, 403, 404}:
                 raise
             now = time.monotonic()
