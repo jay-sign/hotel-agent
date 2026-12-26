@@ -1,10 +1,12 @@
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Thread
 import unittest
 
 from hotel_agent import HotelAgent, HotelApi, finished
-from policy import choose_assignments, message_policy, room_cost
+from policy import choose_assignments, enforce_no_refund_promise, message_policy, room_cost
 
 
 def room(number, kind="single", clean=True, occupant=None):
@@ -24,16 +26,65 @@ class PolicyTests(unittest.TestCase):
         rooms = [room(101), room(201), room(205, "family")]
         self.assertEqual(dict(choose_assignments(guests, rooms, True)), {"access": 101, "general": 201})
 
+    def test_preserves_scarce_family_rooms(self):
+        # Single non-step_free must prefer floor 1 single over scarce family room when family is preserved.
+        b = {"room_type": "single"}
+        c_f1_single = room_cost(b, room(101, "single"), preserve_access=True, preserve_family=1)
+        c_f2_family = room_cost(b, room(205, "family"), preserve_access=True, preserve_family=1)
+        self.assertLess(c_f1_single, c_f2_family)
+
+    def test_optimal_matching_beats_greedy_on_large_burst(self):
+        guests = [
+            ("f_any", {"room_type": "family"}),
+            ("s_f1_a", {"room_type": "single", "step_free": True}),
+            ("s_f1_b", {"room_type": "single", "step_free": True}),
+            ("s_any_1", {"room_type": "single"}),
+            ("s_any_2", {"room_type": "single"}),
+            ("s_any_3", {"room_type": "single"}),
+            ("d_any", {"room_type": "double"}),
+        ]
+        rooms = [room(101), room(102), room(105, "family"), room(201), room(202), room(203, "double"), room(205, "family")]
+        assigned = dict(choose_assignments(guests, rooms, True))
+        self.assertEqual(len(assigned), 7)
+
     def test_follow_booking_comment(self):
         guests = [("b1", {"room_type": "single", "comment": "Please put us on the third floor."})]
         self.assertEqual(choose_assignments(guests, [room(201), room(301)], False), [("b1", 301)])
 
+    def test_negation_and_soft_low_floor_and_children(self):
+        self.assertLess(
+            room_cost({"room_type": "single", "comment": "Don't put me on the ground floor."}, room(301), False),
+            room_cost({"room_type": "single", "comment": "Don't put me on the ground floor."}, room(101), False),
+        )
+        self.assertIsNotNone(room_cost({"room_type": "single", "comment": "I need a low floor."}, room(201), False))
+        self.assertLess(
+            room_cost({"room_type": "single", "children": 2}, room(205, "family"), False),
+            room_cost({"room_type": "single", "children": 2}, room(201, "single"), False),
+        )
+
     def test_multiple_message_topics_and_refund(self):
-        topics, escalate, repair, reply = message_policy("The shower is broken. I slipped, and I want my money back.")
+        topics, escalate, repair, reply = message_policy("The shower is broken. I slipped and fell, and I want my money back.")
         self.assertEqual(set(topics), {"room_problem", "safety", "refund"})
         self.assertTrue(escalate)
         self.assertTrue(repair)
         self.assertIn("manager", reply)
+
+    def test_slippers_and_negations_do_not_escalate(self):
+        for msg in [
+            "Can I get an extra pair of slippers?",
+            "No refund needed, just asking about breakfast.",
+            "Please don't put us near the fire exit.",
+            "Is this a smoke-free floor?",
+            "I heard it might flood outside tonight, do you have umbrellas?",
+        ]:
+            topics, escalate, repair, _ = message_policy(msg)
+            self.assertFalse(escalate, f"False escalation for {msg!r}: topics={topics}")
+            self.assertFalse(repair, f"False repair for {msg!r}: topics={topics}")
+
+    def test_no_refund_promise_guard(self):
+        safe = enforce_no_refund_promise("Sure, we will refund your stay tomorrow!")
+        self.assertNotIn("will refund", safe.lower())
+        self.assertIn("manager", safe.lower())
 
     def test_routine_reply_does_not_escalate(self):
         self.assertEqual(message_policy("Our flight is delayed. We'll be arriving late.")[0:3],
@@ -46,7 +97,23 @@ class PolicyTests(unittest.TestCase):
 
 
 class IntegrationTests(unittest.TestCase):
-    def test_simulation_flow(self):
+    def test_hold_blocks_cleaning_and_repairs_block_allocation(self):
+        posted = []
+        api = type("A", (), {"hotel_time": "10:00", "post": lambda self, e, p: posted.append((e, p)) or {}})()
+        agent = HotelAgent(api)
+        agent.clock()
+        agent.rooms = {201: room(201), 203: room(203, "double"), 301: room(301, clean=False)}
+        agent.repairs = {201: (590, True)}
+        agent.dirty_since = {301: 590}
+        agent.bookings = {"G1": {"booking_id": "G1", "room_type": "single"}}
+        agent.waiting = {"G1": 600}
+        agent.command("hold-floor 3")
+        agent.allocate()
+        agent.schedule_cleaning()
+        self.assertEqual(agent.staying.get("G1"), 203)
+        self.assertNotIn(("/clean", {"room": 301}), posted)
+
+    def test_simulation_flow_and_checkpoint_restart(self):
         inventory = [room(101), room(102, clean=False), room(201, clean=False, occupant="old"), room(202, clean=False)]
         applied = []
         events = [
@@ -92,10 +159,11 @@ class IntegrationTests(unittest.TestCase):
                 applied.append((self.path, request))
                 self.respond({"ok": True})
 
-        with ThreadingHTTPServer(("127.0.0.1", 0), MockHotel) as server:
+        with TemporaryDirectory() as tmpdir, ThreadingHTTPServer(("127.0.0.1", 0), MockHotel) as server:
+            ckpt = Path(tmpdir) / ".hotel_state.json"
             Thread(target=server.serve_forever, daemon=True).start()
             try:
-                agent = HotelAgent(HotelApi("mock-key", f"http://127.0.0.1:{server.server_port}"))
+                agent = HotelAgent(HotelApi("mock-key", f"http://127.0.0.1:{server.server_port}"), checkpoint_path=ckpt)
                 agent.refresh_status()
                 agent.refresh_bookings()
                 with self.assertLogs("hotel", level="WARNING") as logs:
@@ -109,16 +177,26 @@ class IntegrationTests(unittest.TestCase):
                 agent.schedule_repairs()
                 agent.schedule_cleaning()
                 agent.poll_events()
+                agent.save_checkpoint(force=True)
                 self.assertEqual(agent.cursor, 4)
+
+                # Restart mid-day: must NOT re-POST /reply for message 24!
+                agent2 = HotelAgent(HotelApi("mock-key", f"http://127.0.0.1:{server.server_port}"), checkpoint_path=ckpt)
+                self.assertTrue(agent2.load_checkpoint())
+                agent2.poll_events()
+                agent2.reply()
             finally:
                 server.shutdown()
 
-        self.assertEqual([path for path, _ in applied], ["/reply", "/assign", "/repair", "/clean", "/clean"])
+        # Room 202 is held so cleaning must NOT enter 202 (only 102 is cleaned!).
+        self.assertEqual([path for path, _ in applied], ["/reply", "/assign", "/repair", "/clean"])
         replies = [body for path, body in applied if path == "/reply"]
+        self.assertEqual(len(replies), 1)
         self.assertTrue(replies[0]["escalate"])
         self.assertIn(("/assign", {"booking_id": "new", "room": 101}), applied)
         self.assertIn(("/repair", {"room": 101}), applied)
         self.assertNotIn(("/clean", {"room": 201}), applied)
+        self.assertNotIn(("/clean", {"room": 202}), applied)
 
 
 if __name__ == "__main__":

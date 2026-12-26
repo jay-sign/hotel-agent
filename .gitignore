@@ -4,4 +4,6 @@
 __pycache__/
 *.py[cod]
 *.log
+.hotel_state.json
+.hotel_state.json.tmp
 .credentials/
