@@ -989,6 +989,7 @@ class HotelAgent:
             else:
                 LOG.warning("Cannot auto-move unknown occupant %r in room %s", key, old_room)
 
+        moved_any = False
         if known_occupants:
             targets = [
                 room for number, room in sorted(self.rooms.items())
@@ -1008,6 +1009,7 @@ class HotelAgent:
                     LOG.warning("No valid replacement room found for %s (currently in %s)! Queued for retry.", key, old_room)
                     continue
                 if self.apply("/assign", {"booking_id": booking["booking_id"], "room": new_room}, key) == "ok":
+                    moved_any = True
                     self.staying[key] = new_room
                     self.rooms[old_room]["occupied_by"] = None
                     self.rooms[new_room]["occupied_by"] = booking["booking_id"]
@@ -1030,7 +1032,8 @@ class HotelAgent:
                     r, fmt_minutes(self.repair_active[1]),
                 )
         if clean:
-            self._safe_refresh_rooms()
+            if moved_any:
+                self._safe_refresh_rooms()
             self.schedule_cleaning()
 
     def retry_pending_evacuations(self):
