@@ -105,9 +105,15 @@ class HotelApi:
 def minutes(value, default=None):
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return int(value)
-    match = re.search(r"(?<!\d)(\d{1,2}):(\d{2})", str(value))
+    match = re.search(r"(?<!\d)(\d{1,2}):(\d{2})\s*(am|pm)?\b", str(value), re.I)
     if match:
-        return int(match[1]) * 60 + int(match[2])
+        hour, minute = int(match[1]), int(match[2])
+        meridiem = (match[3] or "").lower()
+        if meridiem == "pm" and hour < 12:
+            hour += 12
+        elif meridiem == "am" and hour == 12:
+            hour = 0
+        return hour * 60 + minute
     return default
 
 
@@ -191,6 +197,7 @@ class HotelAgent:
         self.messages = {}
         self.replied = set()
         self.uncertain_replies = set()
+        self.reply_retries = {}
         self.notice = None
         self.hold_rooms = set()
         self.hold_floors = set()
@@ -325,8 +332,18 @@ class HotelAgent:
                 self.booking_analysis[str(key)] = job
 
     def refresh_bookings(self):
-        for booking in rows(self.api.get("/bookings"), "bookings"):
+        first = self.api.get("/bookings")
+        for booking in rows(first, "bookings"):
             self.merge_booking(booking.get("booking_id"), booking, overwrite=False)
+        pages = 1
+        if isinstance(first, dict):
+            raw_pages = first.get("pages", first.get("total_pages", 1))
+            if isinstance(raw_pages, int) and raw_pages > 1:
+                pages = min(raw_pages, 50)
+        for page in range(2, pages + 1):
+            batch = self.api.get(f"/bookings?page={page}")
+            for booking in rows(batch, "bookings"):
+                self.merge_booking(booking.get("booking_id"), booking, overwrite=False)
         self.clock()
         self.booking_hour = self.now // 60
         self.bookings_due = False
@@ -673,11 +690,24 @@ class HotelAgent:
                 attempts += 1
             if result == "ok":
                 self.replied.add(key)
+                self.reply_retries.pop(key, None)
                 self._mark_state_changed()
             elif result == "uncertain":
-                self.uncertain_replies.add(key)
+                retries = self.reply_retries.get(key, 0) + 1
+                self.reply_retries[key] = retries
+                if retries < 3:
+                    # Wait briefly then retry; if the server already applied it, 409/400 closes it safely.
+                    self.cooldown[("/reply", key)] = time.monotonic() + 3
+                    LOG.warning("Reply %s had uncertain outcome (attempt %d/3). Will retry.", key, retries)
+                else:
+                    self.uncertain_replies.add(key)
+                    self._mark_state_changed()
+                    LOG.warning("Reply %s outcome remained unknown after 3 attempts.", key)
+            elif result == "rejected" and self.reply_retries.get(key, 0) > 0:
+                # Server rejected a retry (likely 409/400 already replied on the earlier ambiguous attempt).
+                self.replied.add(key)
+                self.reply_retries.pop(key, None)
                 self._mark_state_changed()
-                LOG.warning("Reply %s outcome is unknown. Check the run before any manual retry.", key)
             if (key in self.replied or key in self.uncertain_replies) and (not repair or room is not None):
                 self.messages.pop(key, None)
 
