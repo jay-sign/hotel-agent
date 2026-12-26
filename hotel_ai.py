@@ -302,11 +302,11 @@ class GeminiAdvisor:
             if key in self.pending:
                 return key
             if kind == "notice":
-                priority, lifetime = 0, 45
+                priority, lifetime = 0, 90
             elif kind == "message":
-                priority, lifetime = (1, 14) if (urgent or is_urgent_message(text)) else (2, 22)
+                priority, lifetime = (1, 45) if (urgent or is_urgent_message(text)) else (2, 65)
             else:
-                priority, lifetime = 3, 45
+                priority, lifetime = 3, 90
             try:
                 self.jobs.put_nowait((priority, next(self.sequence), time.monotonic() + lifetime, key, context))
             except Full:
@@ -355,7 +355,7 @@ class GeminiAdvisor:
                     self._pace()
                     remaining = expires - time.monotonic()
                     if remaining > 1.0:
-                        timeout_s = min(remaining, 12.0 if kind == "message" else 20.0)
+                        timeout_s = min(remaining, 28.0 if kind == "message" else (35.0 if kind == "notice" else 30.0))
                         t0 = time.monotonic()
                         outcome = interpret(
                             agents[kind], kind, safe_text,

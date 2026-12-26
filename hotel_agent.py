@@ -629,7 +629,7 @@ class HotelAgent:
                         "assigned_room": self.room_for(data.get("booking_id")),
                     }
                     job = self._submit_ai("message", data.get("text"), booking.get("guest"), urgent=urgent, context=ctx)
-                    wait = 0 if is_critical_safety(data.get("text")) else 12
+                    wait = 0 if is_critical_safety(data.get("text")) else 32
                     self.message_analysis[message_key] = (job, time.monotonic() + wait)
         elif kind == "notice":
             self.notice = str(data.get("text") or data.get("message") or event.get("text") or data)
