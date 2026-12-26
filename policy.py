@@ -51,12 +51,17 @@ CRITICAL_SAFETY = [
     r"\bwater\b.{0,35}\b(?:light\s+fixture|ceiling|electri\w*|socket|outlet|power\s+strip|plug)\b",
     r"\bceiling\b.{0,25}\b(?:leak\w*|pouring|sag\w*|collaps\w*)\b",
     r"\b(?:loose\b.{0,20}\brailing|railing\b.{0,20}\b(?:loose|shaking|broken|detached))\b",
-    r"\bwindow\b.{0,25}\b(?:won'?t|doesn'?t)\s+close\b.{0,35}\b(?:floor\s*[2-4]|high\s+floor|kids?|child(?:ren)?|toddler|baby)\b",
+    r"\b(?:window\b.{0,25}\b(?:won'?t|doesn'?t)\s+close\b.{0,35}\b(?:floor\s*[2-4]|high\s+floor|kids?|child(?:ren)?|toddler|baby))\b",
     r"\b(?:safety\s+(?:hazard|issue|concern|risk)|danger(?:ous)?\s+(?:hazard|situation)?|hazard(?:ous)?)\b",
+    r"\b(?:incendio|humo|fuga\s+de\s+gas|olor\s+a\s+(?:gas|quemado)|sangr\w*|atrapad[oa]|vidrio\s+roto|"
+    r"incendie|fum[eé]e|fuite\s+de\s+gaz|coinc[eé]|saigne\w*|"
+    r"feuer|rauch|gasgeruch|eingeklemmt|blutet)\b",
 ]
 CRITICAL_REFUND = [
     r"\b(?:refund\w*|money\s+back|cash\s+back|reimburse\w*|chargeback|reverse\s+the\s+charge|"
-    r"cancel\s+the\s+charge|return\s+(?:my|our)\s+payment|deposit\s+back)\b",
+    r"cancel\s+the\s+charge|return\s+(?:my|our)\s+payment|deposit\s+back|"
+    r"reembols\w*|devol(?:ver|uci[oó]n)\s+(?:el\s+|mi\s+)?dinero|"
+    r"rembours\w*|erstattung|geld\s+zur[uü]ck)\b",
 ]
 
 # Tier 2: Broader rules-only coverage (including contextual phrases where Gemini is preferred when online).
@@ -93,6 +98,8 @@ _ROOM_PROBLEM_POSITIVE = [
     r"\bmissing\s+(?:towels?|pillows?|blankets?)\b",
     r"\bsnapped\s+(?:right\s+)?off\b",
     r"\bcracked\b",
+    r"\b(?:no\s+funciona|rot[oa]|fuga\s+de\s+agua|sin\s+agua\s+caliente|"
+    r"ne\s+fonctionne\s+pas|cass[eé]|fuite\s+d'?eau|funktioniert\s+nicht|kaputt|kein\s+warmwasser)\b",
 ]
 _REPAIR_PATTERNS = [
     r"\b(?:broken|not\s+working|doesn'?t\s+work|will\s+not\s+work|won'?t\s+(?:open|close|flush|lock|latch|turn\s+on|unlock|heat|cool|drain))\b",
@@ -105,6 +112,8 @@ _REPAIR_PATTERNS = [
     r"\b(?:bare|exposed)\s+(?:wire|wires|wiring)\b|\bsparks?\b|\bfumes\b|\bwater\b.{0,35}\b(?:light\s+fixture|ceiling|socket|outlet|power\s+strip)\b",
     r"\b(?:deadbolt|lock)\b.{0,20}\b(?:broken|tampered|won'?t\s+lock|doesn'?t\s+lock)\b|\btampered\s+with\b.{0,20}\b(?:deadbolt|lock)\b",
     r"\bsnapped\s+(?:right\s+)?off\b|\bcracked\b",
+    r"\b(?:no\s+funciona|rot[oa]|fuga\s+de\s+agua|sin\s+agua\s+caliente|"
+    r"ne\s+fonctionne\s+pas|cass[eé]|fuite\s+d'?eau|funktioniert\s+nicht|kaputt)\b",
 ]
 _OUTDOOR_FLOOD_GUARD_RE = re.compile(r"\b(?:outside|forecast|weather|rain|storm|news|street|river|might\s+flood)\b", re.I)
 
@@ -206,11 +215,13 @@ def _floor_mentions(comment: str) -> tuple[set[int], set[int], bool]:
         # Handle bounds like "nothing above the second floor" (avoid > floor) or "nothing below floor 3" (avoid < floor).
         if re.search(r"\b(?:nothing|no\s+rooms?)\s+above\s+(?:the\s+)?$|\bno\s+higher\s+than\s+(?:the\s+)?$|\bat\s+most\s+(?:the\s+)?$", before, re.I):
             avoid.update(range(floor + 1, 5))
-            preferred.update(range(1, floor + 1))
+            if not preferred:
+                preferred.update(range(1, floor + 1))
             return
         if re.search(r"\b(?:nothing|no\s+rooms?)\s+below\s+(?:the\s+)?$|\bno\s+lower\s+than\s+(?:the\s+)?$|\bat\s+least\s+(?:the\s+)?$", before, re.I):
             avoid.update(range(1, floor))
-            preferred.update(range(floor, 5))
+            if not preferred:
+                preferred.update(range(floor, 5))
             return
         if _is_negated(comment, start, end, check_suffix=True):
             avoid.add(floor)

@@ -270,6 +270,7 @@ class HotelAgent:
         self.next_rooms = 0.0
         self.next_bookings = 0.0
         self.next_status = 0.0
+        self._evac_retry_after = 0.0
         self.last_status = {}
         self.read_failures = {}
         self.waiting_for_day = False
@@ -291,6 +292,19 @@ class HotelAgent:
             "seen_events": sorted(self.seen_events),
             "replied": sorted(self.replied),
             "uncertain_replies": sorted(self.uncertain_replies),
+            "pending_messages": [
+                {
+                    "key": k,
+                    "data": v[0],
+                    "occurred": int(v[1]),
+                    "topics": list(v[2]),
+                    "escalate": bool(v[3]),
+                    "repair": bool(v[4]),
+                    "reply": v[5],
+                }
+                for k, v in self.messages.items()
+                if k not in self.replied and k not in self.uncertain_replies
+            ],
             "cancelled": sorted(self.cancelled),
             "bookings": self.bookings,
             "waiting": {str(k): int(v) for k, v in self.waiting.items()},
@@ -349,6 +363,17 @@ class HotelAgent:
         self.seen_events = set(data.get("seen_events", []))
         self.replied = set(data.get("replied", []))
         self.uncertain_replies = set(data.get("uncertain_replies", []))
+        for item in data.get("pending_messages") or []:
+            mk = str(item["key"])
+            if mk not in self.replied and mk not in self.uncertain_replies:
+                self.messages[mk] = (
+                    item["data"],
+                    int(item["occurred"]),
+                    list(item["topics"]),
+                    bool(item["escalate"]),
+                    bool(item["repair"]),
+                    item["reply"],
+                )
         self.cancelled = set(data.get("cancelled", []))
         self.bookings = {str(k): dict(v) for k, v in (data.get("bookings") or {}).items() if isinstance(v, dict)}
         self.waiting = {str(k): int(v) for k, v in (data.get("waiting") or {}).items()}
@@ -434,8 +459,18 @@ class HotelAgent:
 
         while self._pending_booking_pages:
             page = self._pending_booking_pages[0]
-            batch = self.api.get(f"/bookings?page={page}")
-            for booking in rows(batch, "bookings"):
+            try:
+                batch = self.api.get(f"/bookings?page={page}")
+            except ApiError as error:
+                if error.status == 404:
+                    self._pending_booking_pages.clear()
+                    break
+                raise
+            batch_rows = rows(batch, "bookings")
+            if not batch_rows:
+                self._pending_booking_pages.clear()
+                break
+            for booking in batch_rows:
                 self.merge_booking(booking.get("booking_id"), booking, overwrite=False)
             self._pending_booking_pages.pop(0)
 
@@ -997,7 +1032,7 @@ class HotelAgent:
             self.schedule_cleaning()
 
     def retry_pending_evacuations(self):
-        if not self.pending_evacuate_rooms:
+        if not self.pending_evacuate_rooms or time.monotonic() < self._evac_retry_after:
             return
         pending = sorted(self.pending_evacuate_rooms)
         still_occupied = [
@@ -1013,6 +1048,7 @@ class HotelAgent:
                 if self.cooldown.get(("/assign", str(self.rooms[r]["occupied_by"])), 0) <= time.monotonic()
             ]
             if ready_to_retry:
+                self._evac_retry_after = time.monotonic() + 2.5
                 self._prep_rooms(ready_to_retry, clean=any(r in self.priority_clean_rooms for r in ready_to_retry))
 
     def _evacuate_floor(self, floor: int, *, clean: bool = False, until_min: int | None = None):
