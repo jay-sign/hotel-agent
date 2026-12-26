@@ -33,6 +33,49 @@ class PolicyTests(unittest.TestCase):
         c_f2_family = room_cost(b, room(205, "family"), preserve_access=True, preserve_family=1)
         self.assertLess(c_f1_single, c_f2_family)
 
+    def test_last_floor1_room_protected_even_for_low_floor_guest(self):
+        # Exact Practice Day #3 bug: B4059 (single, avoid [3,4], low floor) must pick 204 (double)
+        # instead of stealing the LAST floor-1 room (102) needed by upcoming step_free B4062!
+        b4059 = {
+            "room_type": "single",
+            "comment": "I am scared of heights, nothing above the second floor please.",
+            "_ai_preferences": {"avoid_floors": [3, 4], "lower_floor": True},
+        }
+        chosen = dict(choose_assignments(
+            [("B4059", b4059)],
+            [room(102, "single"), room(204, "double")],
+            preserve_access=True, preserve_family=0, preserve_double=1, step_free_needed=1,
+        ))
+        self.assertEqual(chosen["B4059"], 204)
+
+    def test_prep_rooms_retries_after_503_assign(self):
+        attempts = {"B1": 0}
+        rooms_state = {105: room(105, "family", clean=True, occupant="B1"), 305: room(305, "family", clean=True)}
+
+        class FlakyApi:
+            hotel_time = "15:00"
+            def get(self, ep):
+                return {"rooms": [dict(r) for r in rooms_state.values()]}
+            def post(self, ep, payload):
+                if ep == "/assign":
+                    attempts[payload["booking_id"]] += 1
+                    if attempts[payload["booking_id"]] == 1:
+                        raise ApiError(503)
+                    rooms_state[105]["occupied_by"] = None
+                    rooms_state[105]["clean"] = False
+                    rooms_state[payload["room"]]["occupied_by"] = payload["booking_id"]
+                return {"ok": True}
+
+        agent = HotelAgent(FlakyApi())
+        agent.clock()
+        agent.bookings = {"B1": {"booking_id": "B1", "room_type": "family"}}
+        agent.command("prep-rooms 105 --until 18:05")
+        self.assertIn(105, agent.pending_evacuate_rooms)
+        agent.cooldown.clear()
+        agent.retry_pending_evacuations()
+        self.assertNotIn(105, agent.pending_evacuate_rooms)
+        self.assertEqual(rooms_state[305]["occupied_by"], "B1")
+
     def test_optimal_matching_beats_greedy_on_large_burst(self):
         guests = [
             ("f_any", {"room_type": "family"}),

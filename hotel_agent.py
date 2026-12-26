@@ -243,6 +243,7 @@ class HotelAgent:
         self.dirty_since = {}
         self.cleaning = {}
         self.priority_clean_rooms = set()
+        self.pending_evacuate_rooms = set()
         self.repairs = {}
         self.repair_active = None
         self.repair_paused = False
@@ -296,6 +297,7 @@ class HotelAgent:
             "staying": {str(k): int(v) for k, v in self.staying.items()},
             "dirty_since": {str(k): int(v) for k, v in self.dirty_since.items()},
             "priority_clean_rooms": sorted(self.priority_clean_rooms),
+            "pending_evacuate_rooms": sorted(self.pending_evacuate_rooms),
             "repairs": {str(k): [int(v[0]), bool(v[1])] for k, v in self.repairs.items()},
             "hold_rooms": sorted(self.hold_rooms),
             "hold_floors": sorted(self.hold_floors),
@@ -355,6 +357,7 @@ class HotelAgent:
         self.staying = {str(k): int(v) for k, v in (data.get("staying") or {}).items()}
         self.dirty_since = {int(k): int(v) for k, v in (data.get("dirty_since") or {}).items()}
         self.priority_clean_rooms = {int(x) for x in data.get("priority_clean_rooms", [])}
+        self.pending_evacuate_rooms = {int(x) for x in data.get("pending_evacuate_rooms", [])}
         self.repairs = {int(k): (int(v[0]), bool(v[1])) for k, v in (data.get("repairs") or {}).items()}
         self.hold_rooms = {int(x) for x in data.get("hold_rooms", [])}
         self.hold_floors = {int(x) for x in data.get("hold_floors", [])}
@@ -739,6 +742,7 @@ class HotelAgent:
         ]
 
         preserve_access = False
+        step_free_needed = 0
         preserve_family = 0
         preserve_double = 0
         for key, booking in self.bookings.items():
@@ -750,6 +754,7 @@ class HotelAgent:
             d = preference_details(booking)
             if d["step_free"]:
                 preserve_access = True
+                step_free_needed += 1
             min_rank = d["preferred_min_rank"]
             if min_rank >= 2:
                 preserve_family += 1
@@ -761,6 +766,7 @@ class HotelAgent:
             preserve_access=preserve_access,
             preserve_family=preserve_family,
             preserve_double=preserve_double,
+            step_free_needed=step_free_needed,
         )
         for key, room in assignments:
             result = self.apply("/assign", {"booking_id": self.bookings[key]["booking_id"], "room": room}, key)
@@ -969,11 +975,18 @@ class HotelAgent:
                     self.rooms[old_room]["occupied_by"] = None
                     self.rooms[new_room]["occupied_by"] = booking["booking_id"]
                     self.dirty_since[old_room] = self.now
+                    self.pending_evacuate_rooms.discard(old_room)
                     self.rooms_due = True
                     self._mark_state_changed()
                     LOG.warning("Moved %s from %s -> %s", key, old_room, new_room)
+                else:
+                    self.pending_evacuate_rooms.add(old_room)
+                    self._mark_state_changed()
 
         for r in sorted(target_set):
+            room = self.rooms.get(r)
+            if room and room.get("occupied_by") in (None, "", 0, False):
+                self.pending_evacuate_rooms.discard(r)
             if self.repair_active and self.repair_active[0] == r:
                 LOG.warning(
                     "Room %s has an active repair until ~%s; priority-clean will auto-fire right after.",
@@ -982,6 +995,25 @@ class HotelAgent:
         if clean:
             self._safe_refresh_rooms()
             self.schedule_cleaning()
+
+    def retry_pending_evacuations(self):
+        if not self.pending_evacuate_rooms:
+            return
+        pending = sorted(self.pending_evacuate_rooms)
+        still_occupied = [
+            r for r in pending
+            if r in self.rooms and self.rooms[r].get("occupied_by") not in (None, "", 0, False)
+        ]
+        for r in pending:
+            if r not in still_occupied:
+                self.pending_evacuate_rooms.discard(r)
+        if still_occupied:
+            ready_to_retry = [
+                r for r in still_occupied
+                if self.cooldown.get(("/assign", str(self.rooms[r]["occupied_by"])), 0) <= time.monotonic()
+            ]
+            if ready_to_retry:
+                self._prep_rooms(ready_to_retry, clean=any(r in self.priority_clean_rooms for r in ready_to_retry))
 
     def _evacuate_floor(self, floor: int, *, clean: bool = False, until_min: int | None = None):
         self.hold_floors.add(floor)
@@ -1284,6 +1316,7 @@ class HotelAgent:
                     self.command(command)
                 except ValueError as error:
                     LOG.warning("%s", error)
+            self.retry_pending_evacuations()
             self.reply()
             self.allocate()
             self.schedule_repairs()

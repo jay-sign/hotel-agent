@@ -202,10 +202,19 @@ def _floor_mentions(comment: str) -> tuple[set[int], set[int], bool]:
 
     def record(floor: int, start: int, end: int):
         nonlocal hard
+        before = comment[max(0, start - 34):start]
+        # Handle bounds like "nothing above the second floor" (avoid > floor) or "nothing below floor 3" (avoid < floor).
+        if re.search(r"\b(?:nothing|no\s+rooms?)\s+above\s+(?:the\s+)?$|\bno\s+higher\s+than\s+(?:the\s+)?$|\bat\s+most\s+(?:the\s+)?$", before, re.I):
+            avoid.update(range(floor + 1, 5))
+            preferred.update(range(1, floor + 1))
+            return
+        if re.search(r"\b(?:nothing|no\s+rooms?)\s+below\s+(?:the\s+)?$|\bno\s+lower\s+than\s+(?:the\s+)?$|\bat\s+least\s+(?:the\s+)?$", before, re.I):
+            avoid.update(range(1, floor))
+            preferred.update(range(floor, 5))
+            return
         if _is_negated(comment, start, end, check_suffix=True):
             avoid.add(floor)
             return
-        before = comment[max(0, start - 32):start]
         if re.search(r"\b(?:except|other\s+than|away\s+from)\b", before, re.I):
             avoid.add(floor)
             return
@@ -213,8 +222,13 @@ def _floor_mentions(comment: str) -> tuple[set[int], set[int], bool]:
         if re.search(r"\b(?:only|must|require\w*|need(?:s)?(?:\s+to\s+be)?)\b", before, re.I):
             hard = True
         after = comment[end:min(len(comment), end + 12)]
-        if re.search(r"^\s*only\b", after, re.I):
-            hard = True
+        if re.search(r"^\s*(?:only|or\s+higher|and\s+above|and\s+up)\b", after, re.I):
+            if re.search(r"^\s*(?:or\s+higher|and\s+above|and\s+up)\b", after, re.I):
+                preferred.update(range(floor, 5))
+            else:
+                hard = True
+        elif re.search(r"^\s*(?:or\s+lower|and\s+below|and\s+down)\b", after, re.I):
+            preferred.update(range(1, floor + 1))
 
     for word, number in FLOORS.items():
         for m in re.finditer(rf"\b(?:{word}[ -]floor|{number}(?:st|nd|rd|th)[ -]floor)\b", comment, re.I):
@@ -350,6 +364,8 @@ def room_cost(
     preserve_family: int = 0,
     preserve_double: int = 0,
     family_free: int | None = None,
+    step_free_needed: int = 0,
+    floor1_free: int | None = None,
 ):
     d = preference_details(booking)
     number, floor = int(room["room"]), int(room["floor"])
@@ -359,24 +375,30 @@ def room_cost(
         return None
 
     cost = 0
-    # Upgrade penalties balanced so non-step_free singles NEVER cannibalize scarce family rooms!
+    # Upgrade penalties balanced so non-step_free singles protect scarce family & last floor-1 rooms.
+    fam_critical = preserve_family > 0 and family_free is not None and family_free <= preserve_family
     diff = rank - minimum
     if diff == 1:
         if rank == 1:  # single -> double
             cost += 46 if preserve_double > 0 else 14
         else:          # double -> family
-            cost += 95 if preserve_family > 0 else (55 if family_free is not None and family_free <= 2 else 28)
+            cost += 160 if fam_critical else (95 if preserve_family > 0 else (55 if family_free is not None and family_free <= 2 else 28))
     elif diff == 2:    # single -> family
-        cost += 110 if preserve_family > 0 else (58 if family_free is not None and family_free <= 2 else 38)
+        cost += 170 if fam_critical else (110 if preserve_family > 0 else (58 if family_free is not None and family_free <= 2 else 38))
 
     # Strong soft sizing preference for children / crib / extra beds
     if rank < d["preferred_min_rank"]:
         gap = d["preferred_min_rank"] - rank
         cost += 50 * gap
 
-    # Protect floor 1 for step_free guests
+    # Protect floor 1 strongly for upcoming step_free guests — especially the last remaining room(s)!
     if not d["step_free"] and floor == 1:
-        cost += 48 if preserve_access else 22
+        if step_free_needed > 0 and floor1_free is not None and floor1_free <= step_free_needed:
+            cost += 150
+        elif preserve_access or step_free_needed > 0:
+            cost += 90
+        else:
+            cost += 22
 
     # Floor & room preferences (strong soft penalties so a full requested floor never forces a walkout)
     if floor in d["avoid_floors"]:
@@ -408,6 +430,7 @@ def choose_assignments(
     preserve_access: bool = False,
     preserve_family: int = 0,
     preserve_double: int = 0,
+    step_free_needed: int = 0,
 ):
     """Globally optimal maximum-cardinality min-cost matching via SPFA min-cost flow.
 
@@ -420,6 +443,7 @@ def choose_assignments(
         return []
 
     family_free = sum(1 for r in rooms if str(r.get("type", "")).lower().strip() == "family")
+    floor1_free = sum(1 for r in rooms if int(r["floor"]) == 1)
     src = 0
     g_off = 1
     r_off = 1 + n
@@ -443,6 +467,8 @@ def choose_assignments(
                 preserve_family=preserve_family,
                 preserve_double=preserve_double,
                 family_free=family_free,
+                step_free_needed=step_free_needed,
+                floor1_free=floor1_free,
             )
             if cost is not None:
                 add_edge(g_off + i, r_off + j, 1, int(cost))
