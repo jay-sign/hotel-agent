@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 import unittest
 
-from hotel_agent import HotelAgent, HotelApi, finished, minutes
+from hotel_agent import ApiError, HotelAgent, HotelApi, finished, format_notice_suggestions, minutes
 from policy import choose_assignments, enforce_no_refund_promise, message_policy, room_cost
 
 
@@ -89,6 +89,15 @@ class PolicyTests(unittest.TestCase):
     def test_routine_reply_does_not_escalate(self):
         self.assertEqual(message_policy("Our flight is delayed. We'll be arriving late.")[0:3],
                          (["late_arrival"], False, False))
+
+    def test_tightened_question_topic(self):
+        t1, e1, r1, _ = message_policy("The shower head snapped off and water is leaking everywhere. Can someone fix it?")
+        self.assertEqual(t1, ["room_problem"])
+        self.assertFalse(e1)
+        self.assertTrue(r1)
+        t2, e2, _, _ = message_policy("My flight is delayed, arriving around 11pm. Will someone be there?")
+        self.assertEqual(set(t2), {"late_arrival", "question"})
+        self.assertFalse(e2)
 
     def test_finished_status_variants(self):
         self.assertTrue(finished({"day_finished": True}))
@@ -274,6 +283,113 @@ class IntegrationTests(unittest.TestCase):
                 self.assertTrue(a2.last_status.get("finished"))
             finally:
                 srv.shutdown()
+
+    def test_prep_rooms_priority_clean_timed_hold_and_notice_suggestions(self):
+        posted = []
+        rooms_state = {
+            202: room(202, "single", clean=True, occupant="G1"),
+            305: room(305, "family", clean=True, occupant="G2"),
+            301: room(301, "single", clean=True),
+            405: room(405, "family", clean=True),
+            201: room(201, "single", clean=False),
+        }
+
+        class FakeApi:
+            hotel_time = "15:00"
+            def get(self, ep):
+                return {"rooms": [dict(r) for r in rooms_state.values()]}
+            def post(self, ep, payload):
+                posted.append((ep, payload))
+                if ep == "/assign":
+                    bid = payload["booking_id"]
+                    new_r = payload["room"]
+                    for r in rooms_state.values():
+                        if r["occupied_by"] == bid:
+                            r["occupied_by"] = None
+                            r["clean"] = False
+                    rooms_state[new_r]["occupied_by"] = bid
+                elif ep == "/clean":
+                    rooms_state[payload["room"]]["cleaner_inside"] = True
+                return {"ok": True}
+
+        agent = HotelAgent(FakeApi())
+        agent.clock()
+        agent.bookings = {
+            "G1": {"booking_id": "G1", "room_type": "single"},
+            "G2": {"booking_id": "G2", "room_type": "family"},
+        }
+        agent.dirty_since = {201: 600}
+        agent.command("prep-rooms 202 305 --until 17:42")
+        self.assertIn(202, agent.hold_rooms)
+        self.assertIn(305, agent.hold_rooms)
+        # Both occupants moved AND both held rooms immediately priority-cleaned ahead of 201!
+        clean_rooms = [p["room"] for ep, p in posted if ep == "/clean"]
+        self.assertEqual(clean_rooms, [202, 305])
+        assigns = {p["booking_id"]: p["room"] for ep, p in posted if ep == "/assign"}
+        self.assertEqual(assigns, {"G1": 301, "G2": 405})
+        # Timed hold auto-releases at 17:42.
+        agent.now = 17 * 60 + 42
+        agent.check_timed_holds()
+        self.assertNotIn(202, agent.hold_rooms)
+        self.assertNotIn(305, agent.hold_rooms)
+        # Notice suggestion produces exact one-line prep-rooms command with calculated --until.
+        suggestions = format_notice_suggestions({
+            "action_types": ["prep_rooms"],
+            "affected_rooms": [202, 305],
+            "deadline": "16:42",
+            "duration_minutes": 60,
+            "requires_clean": True,
+        })
+        self.assertEqual(suggestions, ["prep-rooms 202 305 --until 17:42"])
+
+    def test_hold_assign_floor_and_waiting_for_day_and_partial_page_retry(self):
+        calls = []
+
+        class PartialPageApi:
+            hotel_time = "09:00"
+            def __init__(self):
+                self.fail_p2_once = True
+                self.status_409 = True
+            def get(self, ep):
+                calls.append(ep)
+                if ep == "/status" and self.status_409:
+                    raise ApiError(409)
+                if ep == "/bookings":
+                    return {"page": 1, "pages": 2, "bookings": [{"booking_id": "A", "room_type": "single"}]}
+                if ep == "/bookings?page=2":
+                    if self.fail_p2_once:
+                        self.fail_p2_once = False
+                        raise ApiError(503)
+                    return {"page": 2, "pages": 2, "bookings": [{"booking_id": "B", "room_type": "double"}]}
+                return {}
+            def post(self, ep, payload):
+                calls.append((ep, payload))
+                return {"ok": True}
+
+        api = PartialPageApi()
+        agent = HotelAgent(api)
+        agent.read("status", agent.refresh_status)
+        self.assertTrue(agent.waiting_for_day)
+        api.status_409 = False
+        agent.read("status", agent.refresh_status)
+        self.assertFalse(agent.waiting_for_day)
+        # Page 2 fails once; retry must NOT re-fetch page 1!
+        with self.assertRaises(ApiError):
+            agent.refresh_bookings()
+        agent.refresh_bookings()
+        self.assertEqual(calls.count("/bookings"), 1)
+        self.assertEqual(calls.count("/bookings?page=2"), 2)
+        self.assertIn("B", agent.bookings)
+        # hold-assign-floor blocks arrivals but NOT cleaning!
+        agent.rooms = {301: room(301, "single", clean=False), 302: room(302, "single", clean=True)}
+        agent.dirty_since = {301: 400}
+        agent.bookings["W"] = {"booking_id": "W", "room_type": "single"}
+        agent.waiting = {"W": 540}
+        agent.command("hold-assign-floor 3")
+        agent.allocate()
+        agent.schedule_cleaning()
+        self.assertNotIn("W", agent.staying)
+        self.assertIn(("/clean", {"room": 301}), calls)
 
 
 if __name__ == "__main__":

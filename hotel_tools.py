@@ -9,8 +9,8 @@ MessageTopic = Literal[
 MESSAGE_TOPICS = set(get_args(MessageTopic))
 
 NoticeAction = Literal[
-    "hold_floor", "hold_room", "evacuate_floor", "move_guest",
-    "clean_floor_hold", "cap_cleaners", "pause_repairs",
+    "prep_rooms", "hold_floor", "hold_room", "hold_assign_floor", "evacuate_floor",
+    "move_guest", "clean_floor_hold", "cap_cleaners", "pause_repairs",
     "repair_room", "clean_room", "reserve_room", "other",
 ]
 NOTICE_ACTIONS = set(get_args(NoticeAction))
@@ -76,14 +76,22 @@ def report_guest_message(
 
     Valid topics: room_problem, noise, late_arrival, early_checkin, refund,
     lost_property, safety, question.
-    - safety: someone could be hurt, trapped, exposed to hazard/gas/fire/glass/
-      broken lock/intruder, or medical emergency. Do NOT flag slippers,
-      smoke-free rooms, fire exit references, weather outside, or negations.
+    - safety: ONLY when someone could be hurt, trapped, attacked, or exposed to
+      fire/smoke/gas/fumes/bare wiring/water on electricity/broken glass/injury/
+      unsecured exterior lock/medical emergency. Routine broken plumbing or
+      fixtures (snapped shower head, leaking tap, AC, TV, lamp, clogged drain)
+      are room_problem, NOT safety. Do NOT flag slippers, smoke-free floors,
+      fire exit mentions, outdoor weather, or negated safety.
     - refund: wants money back, refund, discount, comp, credit, waived charge,
       or deposit back. Do NOT flag negations like 'no refund needed'.
+    - question: ONLY for genuine hotel info questions (hours, wifi, breakfast,
+      parking, checkout time, whether someone is at reception). Do NOT add
+      question merely because a complaint or request is phrased politely as a
+      question (e.g. 'Can someone fix the shower?', 'Could they keep it down?',
+      'Can I check in early?', 'Have you found my wallet?').
     - escalate: true ONLY when refund or safety applies; false otherwise.
     - needs_repair: true ONLY for broken or malfunctioning room fixtures or
-      equipment that are NOT already fixed (not towels, stains, or ETA questions).
+      equipment NOT already fixed (not towels, stains, or repair-ETA questions).
     - target_room: explicit room number (101-405) mentioned with the problem, else null.
     - already_resolved: true if the message says an issue is already fixed.
     """
@@ -132,14 +140,16 @@ def report_booking_comment(
     - step_free: true only for genuine mobility/accessibility needs (wheelchair,
       crutches, walker, bad knees, stroller, cannot climb stairs). False if negated.
     - preferred_floors / avoid_floors: floor numbers 1 through 4 (1 = ground floor).
-      Use avoid_floors for negations like 'don't put me on the ground floor'.
+      Use avoid_floors for negations like 'don't put me on the ground floor' or
+      caps like 'nothing above the second floor' (avoid_floors=[3, 4]).
     - preferred_room / avoid_rooms: room numbers 101-405. Use avoid_rooms for
       negations like 'room 201 not needed'.
     - near_room: true if guest wants to be close/adjacent to preferred_room.
     - near_guest_name: name of another guest they asked to be near, or null.
     - quiet / lower_floor / higher_floor: soft preferences only.
     - minimum_room_type: single, double, family, or null. Set double/family if
-      the comment states they need more space, extra beds, crib, or kids/partner.
+      the comment states they need a bigger bed/room, extra beds, crib, partner,
+      or additional guest/kids joining.
     - hard_floor_requirement: true ONLY if the guest insists strictly on
       preferred_floors (e.g. 'must be on floor 3' / 'only floor 2').
     """
@@ -180,15 +190,22 @@ def report_hotel_notice(
     affected_floors: list[int] | None = None,
     affected_rooms: list[int] | None = None,
     deadline: str | None = None,
+    duration_minutes: int | None = None,
+    release_at: str | None = None,
+    requires_clean: bool = False,
     max_cleaners: int | None = None,
     repair_paused: bool = False,
     booking_id: str | None = None,
 ) -> dict:
     """Summarize a mid-day hotel operational notice into structured suggested actions.
 
-    Valid action_types: hold_floor, hold_room, evacuate_floor, move_guest,
-    clean_floor_hold, cap_cleaners, pause_repairs, repair_room, clean_room,
-    reserve_room, other. Use only details stated in the notice.
+    Valid action_types: prep_rooms, hold_floor, hold_room, hold_assign_floor,
+    evacuate_floor, move_guest, clean_floor_hold, cap_cleaners, pause_repairs,
+    repair_room, clean_room, reserve_room, other. Use prep_rooms when specific
+    rooms must be vacated, cleaned, and held for inspection/maintenance.
+    Set requires_clean=true if rooms/floors must be clean by the deadline,
+    duration_minutes if held for a stated duration (e.g. 60 for one hour),
+    and release_at (HH:MM) if an explicit end time is given.
     """
     if not isinstance(summary, str) or not summary.strip():
         raise ValueError("summary must be a non-empty string.")
@@ -199,11 +216,16 @@ def report_hotel_notice(
         raise ValueError("Invalid action_type.")
     floors = _validate_floors(affected_floors, "affected_floors")
     rooms = _validate_rooms(affected_rooms, "affected_rooms")
+    if duration_minutes is not None and (type(duration_minutes) is not int or duration_minutes < 0 or duration_minutes > 1440):
+        raise ValueError("duration_minutes must be 0..1440 or null.")
+    if type(requires_clean) is not bool:
+        raise ValueError("requires_clean must be a boolean.")
     if max_cleaners is not None and (type(max_cleaners) is not int or max_cleaners not in range(0, 3)):
         raise ValueError("max_cleaners must be 0, 1, 2, or null.")
     if type(repair_paused) is not bool:
         raise ValueError("repair_paused must be a boolean.")
     clean_deadline = deadline.strip() if isinstance(deadline, str) and deadline.strip() else None
+    clean_release = release_at.strip() if isinstance(release_at, str) and release_at.strip() else None
     clean_booking = booking_id.strip() if isinstance(booking_id, str) and booking_id.strip() else None
     return {
         "summary": summary.strip()[:400],
@@ -211,6 +233,9 @@ def report_hotel_notice(
         "affected_floors": floors,
         "affected_rooms": rooms,
         "deadline": clean_deadline,
+        "duration_minutes": duration_minutes,
+        "release_at": clean_release,
+        "requires_clean": requires_clean,
         "max_cleaners": max_cleaners,
         "repair_paused": repair_paused,
         "booking_id": clean_booking,

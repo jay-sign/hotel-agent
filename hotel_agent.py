@@ -18,7 +18,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from hotel_ai import GeminiAdvisor, check_ai, is_urgent_message
+from hotel_ai import GeminiAdvisor, check_ai, is_urgent_message, redact
 from hotel_config import load_settings
 from hotel_tools import MESSAGE_TOPICS
 from policy import (
@@ -117,6 +117,10 @@ def minutes(value, default=None):
     return default
 
 
+def fmt_minutes(value: int) -> str:
+    return f"{(value // 60) % 24:02d}:{value % 60:02d}"
+
+
 def rows(payload, key):
     if isinstance(payload, list):
         return payload
@@ -144,29 +148,77 @@ def format_notice_suggestions(analysis: dict) -> list[str]:
     actions = set(analysis.get("action_types") or [])
     floors = analysis.get("affected_floors") or []
     rooms = analysis.get("affected_rooms") or []
+    requires_clean = bool(analysis.get("requires_clean"))
+    until_str = analysis.get("release_at")
+    if not until_str and analysis.get("deadline") and analysis.get("duration_minutes"):
+        d_min = minutes(analysis["deadline"], None)
+        if d_min is not None:
+            until_str = fmt_minutes(d_min + int(analysis["duration_minutes"]))
+    until_flag = f" --until {until_str}" if until_str else ""
+
+    if rooms and (
+        "prep_rooms" in actions
+        or (requires_clean and ({"hold_room", "move_guest", "clean_room"} & actions))
+    ):
+        rooms_str = " ".join(str(r) for r in rooms)
+        no_clean_flag = "" if (requires_clean or "prep_rooms" in actions) else " --no-clean"
+        suggestions.append(f"prep-rooms {rooms_str}{no_clean_flag}{until_flag}")
+    else:
+        if "hold_room" in actions or "reserve_room" in actions:
+            for r in rooms:
+                suggestions.append(f"hold-until {r} {until_str}" if until_str else f"hold {r}")
+        if "clean_room" in actions:
+            for r in rooms:
+                suggestions.append(f"clean {r}")
+
     if "evacuate_floor" in actions:
         for f in floors:
-            suggestions.append(f"evacuate-floor {f}")
-    if "hold_floor" in actions:
+            c_flag = " --clean" if requires_clean else ""
+            suggestions.append(f"evacuate-floor {f}{c_flag}{until_flag}")
+    elif "hold_floor" in actions:
         for f in floors:
-            suggestions.append(f"hold-floor {f}")
+            suggestions.append(f"hold-floor-until {f} {until_str}" if until_str else f"hold-floor {f}")
+    elif "hold_assign_floor" in actions:
+        for f in floors:
+            suggestions.append(f"hold-assign-floor {f}")
     if "clean_floor_hold" in actions:
         for f in floors:
             suggestions.append(f"hold-clean-floor {f}")
-    if "hold_room" in actions or "reserve_room" in actions:
-        for r in rooms:
-            suggestions.append(f"hold {r}")
     if "repair_room" in actions:
         for r in rooms:
             suggestions.append(f"repair {r}")
-    if "clean_room" in actions:
-        for r in rooms:
-            suggestions.append(f"clean {r}")
     if "cap_cleaners" in actions and analysis.get("max_cleaners") is not None:
         suggestions.append(f"max-cleaners {analysis['max_cleaners']}")
     if "pause_repairs" in actions or analysis.get("repair_paused"):
         suggestions.append("pause-repairs")
     return list(dict.fromkeys(suggestions))
+
+
+def _parse_until_and_flags(values: list[str]) -> tuple[list[str], int | None, bool, bool]:
+    """Extract positional args, --until HH:MM, --clean, and --no-clean flags."""
+    positional: list[str] = []
+    until_min: int | None = None
+    want_clean = False
+    no_clean = False
+    i = 0
+    while i < len(values):
+        tok = values[i]
+        if tok == "--until" and i + 1 < len(values):
+            parsed = minutes(values[i + 1], None)
+            if parsed is None:
+                raise ValueError(f"Invalid time for --until: {values[i + 1]}")
+            until_min = parsed
+            i += 2
+        elif tok == "--clean":
+            want_clean = True
+            i += 1
+        elif tok == "--no-clean":
+            no_clean = True
+            i += 1
+        else:
+            positional.append(tok)
+            i += 1
+    return positional, until_min, want_clean, no_clean
 
 
 class HotelAgent:
@@ -190,6 +242,7 @@ class HotelAgent:
         self.cancelled = set()
         self.dirty_since = {}
         self.cleaning = {}
+        self.priority_clean_rooms = set()
         self.repairs = {}
         self.repair_active = None
         self.repair_paused = False
@@ -201,19 +254,25 @@ class HotelAgent:
         self.notice = None
         self.hold_rooms = set()
         self.hold_floors = set()
+        self.assign_hold_rooms = set()
+        self.assign_hold_floors = set()
         self.clean_hold_rooms = set()
         self.clean_hold_floors = set()
+        self.timed_holds = {"room": {}, "floor": {}}
         self.commands = SimpleQueue()
         self.cooldown = {}
         self.now = 360
         self.rooms_due = True
         self.bookings_due = True
         self.booking_hour = None
+        self._pending_booking_pages: list[int] = []
         self.next_rooms = 0.0
         self.next_bookings = 0.0
         self.next_status = 0.0
         self.last_status = {}
         self.read_failures = {}
+        self.waiting_for_day = False
+        self._waiting_logged = False
         self._dirty_checkpoint = False
 
     def clock(self):
@@ -236,11 +295,18 @@ class HotelAgent:
             "waiting": {str(k): int(v) for k, v in self.waiting.items()},
             "staying": {str(k): int(v) for k, v in self.staying.items()},
             "dirty_since": {str(k): int(v) for k, v in self.dirty_since.items()},
+            "priority_clean_rooms": sorted(self.priority_clean_rooms),
             "repairs": {str(k): [int(v[0]), bool(v[1])] for k, v in self.repairs.items()},
             "hold_rooms": sorted(self.hold_rooms),
             "hold_floors": sorted(self.hold_floors),
+            "assign_hold_rooms": sorted(self.assign_hold_rooms),
+            "assign_hold_floors": sorted(self.assign_hold_floors),
             "clean_hold_rooms": sorted(self.clean_hold_rooms),
             "clean_hold_floors": sorted(self.clean_hold_floors),
+            "timed_holds": {
+                "room": {str(k): int(v) for k, v in self.timed_holds["room"].items()},
+                "floor": {str(k): int(v) for k, v in self.timed_holds["floor"].items()},
+            },
             "max_cleaners": int(self.max_cleaners),
             "repair_paused": bool(self.repair_paused),
             "notice": self.notice,
@@ -288,11 +354,19 @@ class HotelAgent:
             self.arrival_real_time.setdefault(k, time.monotonic())
         self.staying = {str(k): int(v) for k, v in (data.get("staying") or {}).items()}
         self.dirty_since = {int(k): int(v) for k, v in (data.get("dirty_since") or {}).items()}
+        self.priority_clean_rooms = {int(x) for x in data.get("priority_clean_rooms", [])}
         self.repairs = {int(k): (int(v[0]), bool(v[1])) for k, v in (data.get("repairs") or {}).items()}
         self.hold_rooms = {int(x) for x in data.get("hold_rooms", [])}
         self.hold_floors = {int(x) for x in data.get("hold_floors", [])}
+        self.assign_hold_rooms = {int(x) for x in data.get("assign_hold_rooms", [])}
+        self.assign_hold_floors = {int(x) for x in data.get("assign_hold_floors", [])}
         self.clean_hold_rooms = {int(x) for x in data.get("clean_hold_rooms", [])}
         self.clean_hold_floors = {int(x) for x in data.get("clean_hold_floors", [])}
+        th = data.get("timed_holds") or {}
+        self.timed_holds = {
+            "room": {int(k): int(v) for k, v in (th.get("room") or {}).items()},
+            "floor": {int(k): int(v) for k, v in (th.get("floor") or {}).items()},
+        }
         self.max_cleaners = max(0, min(2, int(data.get("max_cleaners", 2))))
         self.repair_paused = bool(data.get("repair_paused", False))
         self.notice = data.get("notice")
@@ -300,8 +374,8 @@ class HotelAgent:
         self.bookings_due = True
         self.rooms_due = True
         LOG.info(
-            "Resumed checkpoint: cursor=%s replied=%d staying=%d repairs=%d held_rooms=%s held_floors=%s",
-            self.cursor, len(self.replied), len(self.staying), len(self.repairs),
+            "Resumed checkpoint: cursor=%s replied=%d waiting=%d staying=%d repairs=%d held_rooms=%s held_floors=%s",
+            self.cursor, len(self.replied), len(self.waiting), len(self.staying), len(self.repairs),
             sorted(self.hold_rooms), sorted(self.hold_floors),
         )
         return True
@@ -315,6 +389,13 @@ class HotelAgent:
             return self.advisor.submit(kind, text, guest)
         except TypeError:
             return self.advisor.submit(kind, text, guest)
+
+    def _ai_elapsed(self, job) -> str:
+        if self.advisor and hasattr(self.advisor, "elapsed_ms"):
+            ms = self.advisor.elapsed_ms(job)
+            if ms is not None:
+                return f"{ms}ms"
+        return "?"
 
     def merge_booking(self, key, updates, overwrite=True):
         if key is None:
@@ -336,18 +417,25 @@ class HotelAgent:
                 self.booking_analysis[str(key)] = job
 
     def refresh_bookings(self):
-        first = self.api.get("/bookings")
-        for booking in rows(first, "bookings"):
-            self.merge_booking(booking.get("booking_id"), booking, overwrite=False)
-        pages = 1
-        if isinstance(first, dict):
-            raw_pages = first.get("pages", first.get("total_pages", 1))
-            if isinstance(raw_pages, int) and raw_pages > 1:
-                pages = min(raw_pages, 50)
-        for page in range(2, pages + 1):
+        # Retry only remaining failed pages when a multi-page report hits 503 mid-fetch.
+        if not self._pending_booking_pages:
+            first = self.api.get("/bookings")
+            for booking in rows(first, "bookings"):
+                self.merge_booking(booking.get("booking_id"), booking, overwrite=False)
+            pages = 1
+            if isinstance(first, dict):
+                raw_pages = first.get("pages", first.get("total_pages", 1))
+                if isinstance(raw_pages, int) and raw_pages > 1:
+                    pages = min(raw_pages, 50)
+            self._pending_booking_pages = list(range(2, pages + 1))
+
+        while self._pending_booking_pages:
+            page = self._pending_booking_pages[0]
             batch = self.api.get(f"/bookings?page={page}")
             for booking in rows(batch, "bookings"):
                 self.merge_booking(booking.get("booking_id"), booking, overwrite=False)
+            self._pending_booking_pages.pop(0)
+
         self.clock()
         self.booking_hour = self.now // 60
         self.bookings_due = False
@@ -358,12 +446,12 @@ class HotelAgent:
         self.clock()
         for number, room in self.rooms.items():
             occupant = room.get("occupied_by")
-            if occupant not in (None, "", 0, False):
+            empty = occupant in (None, "", 0, False)
+            if not empty:
                 key = str(occupant)
                 if key in self.bookings:
                     self.staying[key] = number
                 elif isinstance(occupant, str):
-                    # Prefer waiting matches, else fall back to unique active booking by guest name.
                     matches = [k for k in self.waiting if self.bookings.get(k, {}).get("guest") == occupant]
                     if not matches:
                         matches = [
@@ -375,7 +463,9 @@ class HotelAgent:
             if flag(room.get("clean")):
                 self.dirty_since.pop(number, None)
                 self.cleaning.pop(number, None)
-            elif occupant in (None, "", 0, False):
+                if empty:
+                    self.priority_clean_rooms.discard(number)
+            elif empty:
                 if number not in self.dirty_since:
                     self.dirty_since[number] = self.now
                     self._mark_state_changed()
@@ -391,9 +481,22 @@ class HotelAgent:
         self.rooms_due = False
         self.next_rooms = time.monotonic() + 4
 
+    def _log_event(self, event: dict):
+        etype = event["type"]
+        eid = event.get("event_id")
+        occ = event.get("occurred_at")
+        data = event.get("data") or {}
+        if etype == "message.received":
+            booking = self.bookings.get(str(data.get("booking_id")), {})
+            safe = redact(data.get("text", ""), booking.get("guest"))
+            LOG.info("EVENT %s %s @%s msg=%s booking=%s text=%r", eid, etype, occ, data.get("message_id"), data.get("booking_id"), safe)
+        elif etype != "notice":
+            LOG.info("EVENT %s %s @%s %s", eid, etype, occ, {k: v for k, v in data.items() if k != "comment"})
+
     def event(self, event):
         if self.day_signature is None:
             self.day_signature = [str(event["event_id"]), str(event["type"]), str(event.get("occurred_at", ""))]
+        self._log_event(event)
         data = event.get("data") or {}
         kind = event["type"]
         occurred = minutes(event.get("occurred_at"), self.now)
@@ -439,6 +542,7 @@ class HotelAgent:
             number = int(data["room"])
             self.cleaning.pop(number, None)
             self.dirty_since.pop(number, None)
+            self.priority_clean_rooms.discard(number)
             self.rooms_due = True
             self._mark_state_changed()
         elif kind == "repair.finished":
@@ -503,17 +607,39 @@ class HotelAgent:
         ready, result = self.advisor.result(job)
         if not ready and time.monotonic() < deadline:
             return
+        elapsed = self._ai_elapsed(job)
         self.notice_analysis = None
         if result:
             suggestions = format_notice_suggestions(result)
             LOG.warning(
-                "NOTICE ANALYSIS: %s | deadline=%s | floors=%s | rooms=%s | suggested commands: %s",
+                "NOTICE ANALYSIS (%s): %s | deadline=%s | duration=%s | release=%s | clean=%s | "
+                "floors=%s | rooms=%s | suggested: %s",
+                elapsed,
                 result.get("summary"),
                 result.get("deadline"),
+                result.get("duration_minutes"),
+                result.get("release_at"),
+                result.get("requires_clean"),
                 result.get("affected_floors"),
                 result.get("affected_rooms"),
                 "; ".join(suggestions) if suggestions else "(review manually)",
             )
+
+    def check_timed_holds(self):
+        for r, until_min in tuple(self.timed_holds["room"].items()):
+            if self.now >= until_min:
+                self.timed_holds["room"].pop(r, None)
+                self.hold_rooms.discard(r)
+                self.assign_hold_rooms.discard(r)
+                self._mark_state_changed()
+                LOG.info("%s Auto-released timed hold on room %s.", self.api.hotel_time, r)
+        for f, until_min in tuple(self.timed_holds["floor"].items()):
+            if self.now >= until_min:
+                self.timed_holds["floor"].pop(f, None)
+                self.hold_floors.discard(f)
+                self.assign_hold_floors.discard(f)
+                self._mark_state_changed()
+                LOG.info("%s Auto-released timed hold on floor %s.", self.api.hotel_time, f)
 
     def apply(self, endpoint, payload, target):
         key = (endpoint, str(target))
@@ -540,19 +666,22 @@ class HotelAgent:
             return True
         ready, result = self.advisor.result(job)
         if ready:
+            elapsed = self._ai_elapsed(job)
             self.booking_analysis.pop(key, None)
             if result is not None:
                 self.bookings[key]["_ai_preferences"] = result
                 self.ai_answers += 1
+                LOG.info("AI booking %s (%s): %s", key, elapsed, result)
             else:
                 self.rule_fallbacks += 1
+                LOG.info("AI booking %s fell back to rules (%s)", key, elapsed)
             return True
         if key not in self.waiting:
             return False
-        # Keep an arriving guest within the 30-minute hotel-time limit.
         if self.now - self.waiting[key] >= 12 or time.monotonic() - self.arrival_real_time.get(key, 0) >= 6:
             self.booking_analysis.pop(key, None)
             self.rule_fallbacks += 1
+            LOG.info("AI booking %s timed out waiting -> rules fallback", key)
             return True
         return False
 
@@ -572,6 +701,14 @@ class HotelAgent:
             copy["_ai_preferences"] = ai_prefs
             return copy
         return booking
+
+    def _room_assign_blocked(self, number: int, floor: int) -> bool:
+        return (
+            number in self.hold_rooms
+            or floor in self.hold_floors
+            or number in self.assign_hold_rooms
+            or floor in self.assign_hold_floors
+        )
 
     def allocate(self):
         for key in tuple(self.booking_analysis):
@@ -597,12 +734,10 @@ class HotelAgent:
             if available(room)
             and number not in self.cleaning
             and number not in self.repairs
-            and number not in self.hold_rooms
-            and int(room["floor"]) not in self.hold_floors
+            and not self._room_assign_blocked(number, int(room["floor"]))
             and (not self.repair_active or self.repair_active[0] != number)
         ]
 
-        # Count upcoming unserved bookings (even when arrival_time is missing from events!)
         preserve_access = False
         preserve_family = 0
         preserve_double = 0
@@ -663,6 +798,7 @@ class HotelAgent:
                 ready, result = self.advisor.result(job)
                 if not ready and time.monotonic() < deadline and self.now - occurred < 18:
                     continue
+                elapsed = self._ai_elapsed(job)
                 self.message_analysis.pop(key)
                 if result is not None:
                     topics, escalate, repair, reply = message_policy(data.get("text", ""), result)
@@ -670,8 +806,10 @@ class HotelAgent:
                         target_room = int(result["target_room"])
                     self.messages[key] = (data, occurred, topics, escalate, repair, reply)
                     self.ai_answers += 1
+                    LOG.info("AI msg %s (%s): %s -> escalate=%s repair=%s", key, elapsed, result, escalate, repair)
                 else:
                     self.rule_fallbacks += 1
+                    LOG.info("AI msg %s fell back to rules (%s) -> topics=%s escalate=%s repair=%s", key, elapsed, topics, escalate, repair)
             room = target_room if target_room in self.rooms else self.room_for(data.get("booking_id"))
             if repair and room is not None and not (
                 self.repair_active and self.repair_active[0] == room
@@ -702,7 +840,6 @@ class HotelAgent:
                 self.reply_retries[key] = retries
                 # Retry transient 5xx/connection faults safely on /reply (if already applied, 409/400 closes it).
                 if retries < 3:
-                    # Wait briefly then retry; if the server already applied it, 409/400 closes it safely.
                     self.cooldown[("/reply", key)] = time.monotonic() + 3
                     LOG.warning("Reply %s had uncertain outcome (attempt %d/3). Will retry.", key, retries)
                 else:
@@ -710,7 +847,6 @@ class HotelAgent:
                     self._mark_state_changed()
                     LOG.warning("Reply %s outcome remained unknown after 3 attempts.", key)
             elif result == "rejected" and self.reply_retries.get(key, 0) > 0:
-                # Server rejected a retry (likely 409/400 already replied on the earlier ambiguous attempt).
                 self.replied.add(key)
                 self.reply_retries.pop(key, None)
                 self._mark_state_changed()
@@ -742,10 +878,11 @@ class HotelAgent:
         def priority(number):
             room = self.rooms[number]
             dirty_at = self.dirty_since[number]
+            is_priority = number in self.priority_clean_rooms
             overdue_soon = self.now >= dirty_at + 240 - CLEAN_MINUTES
             costs = [room_cost(booking, room, False) for booking in waiting]
             fits = [cost for cost in costs if cost is not None]
-            return (not overdue_soon, not fits, dirty_at, min(fits, default=0))
+            return (not is_priority, not overdue_soon, not fits, dirty_at, min(fits, default=0))
 
         candidates = sorted(self.dirty_since.keys() & self.rooms.keys(), key=priority)
         for number in candidates:
@@ -753,12 +890,12 @@ class HotelAgent:
                 break
             room = self.rooms[number]
             floor = int(room["floor"])
+            is_priority = number in self.priority_clean_rooms
             if (
                 number in self.cleaning
-                or number in self.hold_rooms
-                or floor in self.hold_floors
                 or number in self.clean_hold_rooms
                 or floor in self.clean_hold_floors
+                or (not is_priority and (number in self.hold_rooms or floor in self.hold_floors))
                 or (self.repair_active and self.repair_active[0] == number)
             ):
                 continue
@@ -768,46 +905,105 @@ class HotelAgent:
             if result in {"ok", "uncertain"}:
                 self.cleaning[number] = self.now + CLEAN_MINUTES
 
-    def _evacuate_floor(self, floor: int):
-        self.refresh_rooms()
-        self.hold_floors.add(floor)
+    def _safe_refresh_rooms(self):
+        try:
+            self.refresh_rooms()
+        except ApiError as error:
+            LOG.warning("rooms refresh during crisis command got %s; using cached snapshot.", error)
+
+    def _prep_rooms(self, target_rooms: list[int], *, clean: bool = True, until_min: int | None = None):
+        target_set = set(target_rooms)
+        for r in target_rooms:
+            self.hold_rooms.add(r)
+            if clean:
+                self.priority_clean_rooms.add(r)
+            if until_min is not None:
+                self.timed_holds["room"][r] = until_min
         self._mark_state_changed()
+
+        self._safe_refresh_rooms()
         occupants = []
-        for number, room in sorted(self.rooms.items()):
+        missing_booking = False
+        for number in sorted(target_set):
+            room = self.rooms.get(number)
+            if not room:
+                LOG.warning("Unknown room %s skipped.", number)
+                continue
             occ = room.get("occupied_by")
-            if int(room["floor"]) == floor and occ not in (None, "", 0, False):
+            if occ not in (None, "", 0, False):
                 key = str(occ)
-                if key in self.bookings:
-                    occupants.append((key, self.bookings[key], number))
-                else:
-                    LOG.warning("Cannot auto-move unknown occupant %r in room %s", occ, number)
+                if key not in self.bookings:
+                    missing_booking = True
+                occupants.append((key, number))
+        if missing_booking:
+            try:
+                self.refresh_bookings()
+            except ApiError:
+                pass
+
+        known_occupants = []
+        for key, old_room in occupants:
+            if key in self.bookings:
+                known_occupants.append((key, self.bookings[key], old_room))
+            else:
+                LOG.warning("Cannot auto-move unknown occupant %r in room %s", key, old_room)
+
+        if known_occupants:
+            targets = [
+                room for number, room in sorted(self.rooms.items())
+                if available(room)
+                and number not in target_set
+                and number not in self.cleaning
+                and number not in self.repairs
+                and not self._room_assign_blocked(number, int(room["floor"]))
+                and (not self.repair_active or self.repair_active[0] != number)
+            ]
+            matched = dict(choose_assignments([(k, b) for k, b, _ in known_occupants], targets, False))
+            for key, booking, old_room in known_occupants:
+                new_room = matched.get(key)
+                if new_room is None:
+                    LOG.warning("No valid replacement room found for %s (currently in %s)!", key, old_room)
+                    continue
+                if self.apply("/assign", {"booking_id": booking["booking_id"], "room": new_room}, key) == "ok":
+                    self.staying[key] = new_room
+                    self.rooms[old_room]["occupied_by"] = None
+                    self.rooms[new_room]["occupied_by"] = booking["booking_id"]
+                    self.dirty_since[old_room] = self.now
+                    self.rooms_due = True
+                    self._mark_state_changed()
+                    LOG.warning("Moved %s from %s -> %s", key, old_room, new_room)
+
+        for r in sorted(target_set):
+            if self.repair_active and self.repair_active[0] == r:
+                LOG.warning(
+                    "Room %s has an active repair until ~%s; priority-clean will auto-fire right after.",
+                    r, fmt_minutes(self.repair_active[1]),
+                )
+        if clean:
+            self._safe_refresh_rooms()
+            self.schedule_cleaning()
+
+    def _evacuate_floor(self, floor: int, *, clean: bool = False, until_min: int | None = None):
+        self.hold_floors.add(floor)
+        if until_min is not None:
+            self.timed_holds["floor"][floor] = until_min
+        self._mark_state_changed()
+        self._safe_refresh_rooms()
+        floor_rooms = [number for number, room in sorted(self.rooms.items()) if int(room["floor"]) == floor]
+        if clean:
+            for r in floor_rooms:
+                self.priority_clean_rooms.add(r)
+        occupants = []
+        for number in floor_rooms:
+            occ = self.rooms[number].get("occupied_by")
+            if occ not in (None, "", 0, False):
+                occupants.append((str(occ), number))
         if not occupants:
             LOG.info("Floor %s held. No staying guests to evacuate.", floor)
+            if clean:
+                self.schedule_cleaning()
             return
-        targets = [
-            room for number, room in sorted(self.rooms.items())
-            if available(room)
-            and int(room["floor"]) != floor
-            and number not in self.cleaning
-            and number not in self.repairs
-            and number not in self.hold_rooms
-            and int(room["floor"]) not in self.hold_floors
-            and (not self.repair_active or self.repair_active[0] != number)
-        ]
-        pairs = choose_assignments([(k, b) for k, b, _ in occupants], targets, False)
-        matched = dict(pairs)
-        for key, booking, old_room in occupants:
-            new_room = matched.get(key)
-            if new_room is None:
-                LOG.warning("No valid replacement room found for %s (currently in %s)!", key, old_room)
-                continue
-            if self.apply("/assign", {"booking_id": booking["booking_id"], "room": new_room}, key) == "ok":
-                self.staying[key] = new_room
-                self.rooms[old_room]["occupied_by"] = None
-                self.rooms[new_room]["occupied_by"] = booking["booking_id"]
-                self.rooms_due = True
-                self._mark_state_changed()
-                LOG.warning("Moved %s from %s -> %s", key, old_room, new_room)
+        self._prep_rooms([r for _, r in occupants], clean=clean, until_min=None)
 
     def _manual_reply(self, args: list[str]):
         if len(args) == 1:
@@ -816,7 +1012,6 @@ class HotelAgent:
                 raise ValueError("No pending reply with that ID.")
             self.reply()
             return
-        # reply MSG_ID --topics a,b --escalate true|false "custom text"
         msg_id = args[0]
         topics = None
         escalate = None
@@ -849,22 +1044,32 @@ class HotelAgent:
         kind, *values = args
         if kind == "help":
             LOG.info(
-                "Commands: notice | status | rooms | bookings | hold ROOM | hold-floor FLOOR | "
-                "release ROOM | release-floor FLOOR | hold-clean ROOM | release-clean ROOM | "
-                "hold-clean-floor FLOOR | release-clean-floor FLOOR | max-cleaners 0..2 | "
-                "pause-repairs | resume-repairs | evacuate-floor FLOOR | assign BOOKING ROOM | "
-                "clean ROOM | repair ROOM | reply MSG_ID [--topics a,b --escalate true|false \"text\"] | quit"
+                "Commands: notice | status | rooms | bookings | "
+                "prep-rooms R1 [R2...] [--no-clean] [--until HH:MM] | "
+                "evacuate-floor F [--clean] [--until HH:MM] | "
+                "hold R | hold-until R HH:MM | hold-floor F | hold-floor-until F HH:MM | "
+                "hold-assign R | hold-assign-floor F | release-assign R | release-assign-floor F | "
+                "hold-clean R | hold-clean-floor F | release-clean R | release-clean-floor F | "
+                "release R | release-floor F | max-cleaners 0..2 | pause-repairs | resume-repairs | "
+                "assign BOOKING ROOM | clean ROOM | repair ROOM | "
+                "reply MSG_ID [--topics a,b --escalate true|false \"text\"] | quit"
             )
         elif kind == "notice":
             LOG.info("%s", self.notice or "No notice received.")
         elif kind == "status":
             LOG.info(
-                "Hotel time %s | waiting %s | cleaning %s (max %d) | repair %s (paused=%s, queued=%s) | "
-                "held rooms %s | held floors %s | clean-held rooms %s | clean-held floors %s",
+                "Hotel time %s | waiting %s | cleaning %s (max %d, priority=%s) | "
+                "repair %s (paused=%s, queued=%s) | held rooms %s | held floors %s | "
+                "assign-held rooms %s floors %s | clean-held rooms %s floors %s | timed=%s",
                 self.api.hotel_time, list(self.waiting), list(self.cleaning), self.max_cleaners,
-                self.repair_active, self.repair_paused, list(self.repairs),
+                sorted(self.priority_clean_rooms), self.repair_active, self.repair_paused, list(self.repairs),
                 sorted(self.hold_rooms), sorted(self.hold_floors),
+                sorted(self.assign_hold_rooms), sorted(self.assign_hold_floors),
                 sorted(self.clean_hold_rooms), sorted(self.clean_hold_floors),
+                {
+                    "room": {r: fmt_minutes(t) for r, t in sorted(self.timed_holds["room"].items())},
+                    "floor": {f: fmt_minutes(t) for f, t in sorted(self.timed_holds["floor"].items())},
+                },
             )
             if self.advisor:
                 stats = self.advisor.stats() if hasattr(self.advisor, "stats") else {}
@@ -878,8 +1083,17 @@ class HotelAgent:
                     else "clean" if flag(room.get("clean"))
                     else "dirty"
                 )
-                held = " [HELD]" if (number in self.hold_rooms or int(room["floor"]) in self.hold_floors) else ""
-                LOG.info("Room %s | %s | %s%s", number, room.get("type"), state, held)
+                tags = []
+                if number in self.hold_rooms or int(room["floor"]) in self.hold_floors:
+                    tags.append("HELD")
+                if number in self.priority_clean_rooms:
+                    tags.append("PRIO-CLEAN")
+                if number in self.assign_hold_rooms or int(room["floor"]) in self.assign_hold_floors:
+                    tags.append("NO-ASSIGN")
+                if number in self.clean_hold_rooms or int(room["floor"]) in self.clean_hold_floors:
+                    tags.append("NO-CLEAN")
+                suffix = f" [{', '.join(tags)}]" if tags else ""
+                LOG.info("Room %s | %s | %s%s", number, room.get("type"), state, suffix)
         elif kind == "bookings":
             for key, b in sorted(self.bookings.items()):
                 if key in self.cancelled:
@@ -887,13 +1101,39 @@ class HotelAgent:
                 elif key in self.staying:
                     st = f"staying@{self.staying[key]}"
                 elif key in self.waiting:
-                    st = f"waiting(since {self.waiting[key]})"
+                    st = f"waiting(since {fmt_minutes(self.waiting[key])})"
                 else:
                     st = b.get("status", "booked")
                 LOG.info("%s | %s | %s | sf=%s | ch=%s | %s",
                          key, b.get("guest"), b.get("room_type"), b.get("step_free"), b.get("children"), st)
         elif kind in {"hold", "hold-floor", "release", "release-floor"} and len(values) == 1:
             target = self.hold_floors if kind.endswith("-floor") else self.hold_rooms
+            num = int(values[0])
+            if kind.startswith("hold"):
+                target.add(num)
+            else:
+                target.discard(num)
+                self.timed_holds["floor" if kind.endswith("-floor") else "room"].pop(num, None)
+            self._mark_state_changed()
+            LOG.info("%s %s", kind, values[0])
+        elif kind == "hold-until" and len(values) == 2:
+            r, until_min = int(values[0]), minutes(values[1], None)
+            if until_min is None:
+                raise ValueError("Usage: hold-until ROOM HH:MM")
+            self.hold_rooms.add(r)
+            self.timed_holds["room"][r] = until_min
+            self._mark_state_changed()
+            LOG.info("Held room %s until %s", r, fmt_minutes(until_min))
+        elif kind == "hold-floor-until" and len(values) == 2:
+            f, until_min = int(values[0]), minutes(values[1], None)
+            if until_min is None:
+                raise ValueError("Usage: hold-floor-until FLOOR HH:MM")
+            self.hold_floors.add(f)
+            self.timed_holds["floor"][f] = until_min
+            self._mark_state_changed()
+            LOG.info("Held floor %s until %s", f, fmt_minutes(until_min))
+        elif kind in {"hold-assign", "hold-assign-floor", "release-assign", "release-assign-floor"} and len(values) == 1:
+            target = self.assign_hold_floors if kind.endswith("-floor") else self.assign_hold_rooms
             (target.add if kind.startswith("hold") else target.discard)(int(values[0]))
             self._mark_state_changed()
             LOG.info("%s %s", kind, values[0])
@@ -917,11 +1157,19 @@ class HotelAgent:
             self.repair_paused = False
             self._mark_state_changed()
             LOG.info("Automatic repairs resumed.")
-        elif kind == "evacuate-floor" and len(values) == 1:
-            self._evacuate_floor(int(values[0]))
+        elif kind == "prep-rooms" and values:
+            pos, until_min, _, no_clean = _parse_until_and_flags(values)
+            if not pos:
+                raise ValueError("Usage: prep-rooms R1 [R2...] [--no-clean] [--until HH:MM]")
+            self._prep_rooms([int(r) for r in pos], clean=not no_clean, until_min=until_min)
+        elif kind == "evacuate-floor" and values:
+            pos, until_min, want_clean, _ = _parse_until_and_flags(values)
+            if len(pos) != 1:
+                raise ValueError("Usage: evacuate-floor FLOOR [--clean] [--until HH:MM]")
+            self._evacuate_floor(int(pos[0]), clean=want_clean, until_min=until_min)
         elif kind == "assign" and len(values) == 2:
             key, number = values[0], int(values[1])
-            self.refresh_rooms()
+            self._safe_refresh_rooms()
             if number not in self.rooms or not available(self.rooms[number]) or number in self.cleaning or (
                 self.repair_active and self.repair_active[0] == number
             ):
@@ -937,7 +1185,7 @@ class HotelAgent:
                 self._mark_state_changed()
         elif kind == "clean" and len(values) == 1:
             number = int(values[0])
-            self.refresh_rooms()
+            self._safe_refresh_rooms()
             room = self.rooms.get(number)
             if (
                 not room or flag(room.get("clean")) or flag(room.get("cleaner_inside"))
@@ -967,6 +1215,9 @@ class HotelAgent:
         result = self.api.get("/status")
         if not isinstance(result, dict):
             raise ValueError("GET /status should return a JSON object.")
+        if self.waiting_for_day:
+            LOG.info("Hotel day is now LIVE at %s!", self.api.hotel_time)
+            self.waiting_for_day = False
         inner = result.get("data")
         self.last_status = {**result, **inner} if isinstance(inner, dict) else result
         self.clock()
@@ -981,12 +1232,21 @@ class HotelAgent:
             if error.status == 410:
                 self.last_status = {**self.last_status, "finished": True}
                 return None
+            if error.status == 409 and name == "status" and self.day_signature is None and not self.cursor:
+                self.waiting_for_day = True
+                if not self._waiting_logged:
+                    LOG.info("Waiting for the hotel day to start on the assessment page...")
+                    self._waiting_logged = True
+                self.next_status = time.monotonic() + 2
+                return None
             if error.status in {401, 403, 404}:
                 raise
             now = time.monotonic()
+            urgent_poll = (name in {"events", "rooms"}) and bool(self.waiting or self.priority_clean_rooms)
+            retry_gap = 1.5 if urgent_poll else 2.5
             if self.read_failures.get(name, 0) <= now:
                 LOG.warning("%s received %s. Will retry.", name, error)
-                self.read_failures[name] = now + 4
+                self.read_failures[name] = now + retry_gap
             return None
 
     def run(self):
@@ -1002,6 +1262,10 @@ class HotelAgent:
                         stats = self.advisor.stats() if hasattr(self.advisor, "stats") else {}
                         LOG.info("Gemini results %s | rules fallbacks %s | advisor=%s", self.ai_answers, self.rule_fallbacks, stats)
                     return
+            if self.waiting_for_day:
+                time.sleep(0.5)
+                continue
+            self.check_timed_holds()
             if (self.bookings_due or self.booking_hour != self.now // 60) and current >= self.next_bookings:
                 self.next_bookings = current + 2
                 self.read("bookings", self.refresh_bookings)

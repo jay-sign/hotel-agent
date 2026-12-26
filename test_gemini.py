@@ -36,13 +36,16 @@ class HotelToolTests(unittest.TestCase):
 
     def test_notice_tool_validation(self):
         result = report_hotel_notice(
-            "Evacuate floor 3 before 14:00",
-            ["evacuate_floor", "hold_floor"],
-            affected_floors=[3],
-            deadline="14:00",
+            "Prep rooms 202 and 305 by 16:42 for 60 min",
+            ["prep_rooms"],
+            affected_rooms=[202, 305],
+            deadline="16:42",
+            duration_minutes=60,
+            requires_clean=True,
         )
-        self.assertEqual(result["affected_floors"], [3])
-        self.assertEqual(result["deadline"], "14:00")
+        self.assertEqual(result["affected_rooms"], [202, 305])
+        self.assertEqual(result["duration_minutes"], 60)
+        self.assertTrue(result["requires_clean"])
 
     def test_trivial_comment_filter(self):
         self.assertTrue(is_trivial_comment(""))

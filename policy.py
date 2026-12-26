@@ -121,8 +121,9 @@ _RULES_OTHER = {
     ),
 }
 _QUESTION_HINT_RE = re.compile(
-    r"\b(?:what\s+time|where\s+is|how\s+much|wi-?fi\s+password|do\s+you\s+(?:have|offer)|is\s+breakfast|parking|"
-    r"checkout\s+time|check-?out|is\s+there|can\s+i\s+(?:have|get)|could\s+(?:i|we)\s+(?:have|get)|included)\b",
+    r"\b(?:what\s+time|where\s+is|how\s+much|wi-?fi(?:\s+password)?|is\s+breakfast|breakfast|parking|"
+    r"checkout\s+time|check-?out\s+time|will\s+someone\s+be\s+there|open\s+until|what\s+hours?|"
+    r"do\s+you\s+offer|is\s+.{1,20}\bincluded|do\s+you\s+have\s+(?:parking|wi-?fi|breakfast|a\s+gym|a\s+pool|a\s+shuttle|luggage))\b",
     re.I,
 )
 _FORBIDDEN_REFUND_PROMISE_RE = re.compile(
