@@ -540,6 +540,108 @@ class IntegrationTests(unittest.TestCase):
         self.assertIn("M99", agent.replied)
         self.assertEqual(reply_attempts, ["M99", "M99", "M99"])
 
+    def test_repair_503_retries_and_409_closes_cleanly(self):
+        statuses = [503, 200, 503, 409]
+        calls = []
+
+        class RepairApi:
+            hotel_time = "10:00"
+            def post(self, ep, payload):
+                calls.append(payload["room"])
+                code = statuses.pop(0)
+                if code != 200:
+                    raise ApiError(code)
+                return {"ok": True}
+
+        agent = HotelAgent(RepairApi())
+        agent.clock()
+        agent.rooms = {205: room(205, "family"), 303: room(303, "double")}
+        # Case 1: 503 did NOT start repair -> retry succeeds with 200.
+        agent.repairs = {205: (600, True)}
+        agent.schedule_repairs()
+        self.assertIn(205, agent.repairs)
+        self.assertIsNone(agent.repair_active)
+        agent.cooldown.clear()
+        agent.schedule_repairs()
+        self.assertNotIn(205, agent.repairs)
+        self.assertEqual(agent.repair_active[0], 205)
+        # Case 2: 503 DID start repair -> retry gets 409 and marks repair active cleanly.
+        agent.event({"event_id": "RF1", "type": "repair.finished", "occurred_at": "10:45", "data": {"room": 205}})
+        agent.repairs = {303: (645, False)}
+        agent.schedule_repairs()
+        self.assertIn(303, agent.repairs)
+        agent.cooldown.clear()
+        agent.schedule_repairs()
+        self.assertNotIn(303, agent.repairs)
+        self.assertEqual(agent.repair_active[0], 303)
+        self.assertEqual(calls, [205, 205, 303, 303])
+
+    def test_clean_503_verifies_via_rooms_and_timed_crisis_controls(self):
+        rm_state = {202: room(202, "single", clean=False), 203: room(203, "double", clean=False)}
+        clean_posts = []
+        fail_once = [True]
+
+        class CleanApi:
+            hotel_time = "12:00"
+            def get(self, ep):
+                return {"rooms": [dict(r) for r in rm_state.values()]}
+            def post(self, ep, payload):
+                clean_posts.append(payload["room"])
+                if fail_once[0]:
+                    fail_once[0] = False
+                    raise ApiError(503)
+                rm_state[payload["room"]]["cleaner_inside"] = True
+                return {"ok": True}
+
+        agent = HotelAgent(CleanApi())
+        agent.clock()
+        agent.refresh_rooms()
+        agent.dirty_since = {202: 700, 203: 710}
+        agent.max_cleaners = 1
+        agent.schedule_cleaning()
+        # 503 reserves slot briefly without assuming 30-min clean started!
+        self.assertIn(202, agent.clean_pending_verify)
+        self.assertNotIn(202, agent.cleaning)
+        self.assertEqual(clean_posts, [202])
+        # Refreshing /rooms shows cleaner_inside=False -> clears verify and retries 202 right away!
+        agent.refresh_rooms()
+        self.assertNotIn(202, agent.clean_pending_verify)
+        agent.cooldown.clear()
+        agent.schedule_cleaning()
+        self.assertIn(202, agent.cleaning)
+        self.assertEqual(clean_posts, [202, 202])
+
+        # Timed auto-release for hold-clean-floor, hold-assign-floor, max-cleaners, and pause-repairs.
+        agent.command("hold-assign-floor 2 --until 16:00")
+        agent.command("hold-clean-floor 4 --until 17:00")
+        agent.command("max-cleaners 1 --until 17:30")
+        agent.command("pause-repairs --until 18:00")
+        agent.now = 16 * 60
+        agent.check_timed_holds()
+        self.assertNotIn(2, agent.assign_hold_floors)
+        self.assertIn(4, agent.clean_hold_floors)
+        agent.now = 17 * 60
+        agent.check_timed_holds()
+        self.assertNotIn(4, agent.clean_hold_floors)
+        self.assertEqual(agent.max_cleaners, 1)
+        agent.now = 17 * 60 + 30
+        agent.check_timed_holds()
+        self.assertEqual(agent.max_cleaners, 2)
+        self.assertTrue(agent.repair_paused)
+        agent.now = 18 * 60
+        agent.check_timed_holds()
+        self.assertFalse(agent.repair_paused)
+
+        # Notice formatter appends --until for timed crisis controls too.
+        self.assertEqual(
+            format_notice_suggestions({"action_types": ["cap_cleaners"], "max_cleaners": 1, "release_at": "17:30"}),
+            ["max-cleaners 1 --until 17:30"],
+        )
+        self.assertEqual(
+            format_notice_suggestions({"action_types": ["clean_floor_hold"], "affected_floors": [4], "release_at": "17:00"}),
+            ["hold-clean-floor 4 --until 17:00"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
