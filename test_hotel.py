@@ -154,6 +154,40 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(minutes("12:00pm"), 12 * 60)
         self.assertEqual(minutes("09:45"), 9 * 60 + 45)
 
+    def test_clause_mixed_resolved_and_flood_and_early_checkin_and_bounds(self):
+        # Resolved clause must NOT suppress an active complaint in the next clause.
+        t, esc, rep, _ = message_policy("The sink is already fixed, thank you! Also, my AC is broken now.")
+        self.assertIn("room_problem", t)
+        self.assertTrue(rep)
+        self.assertFalse(esc)
+        # Flooding onto a power strip needs BOTH safety escalation and repair dispatch.
+        t2, esc2, rep2, _ = message_policy("The hallway toilet flooded the whole carpet and reached the power strip!")
+        self.assertTrue({"safety", "room_problem"} <= set(t2))
+        self.assertTrue(esc2)
+        self.assertTrue(rep2)
+        # Reversed early check-in phrasing.
+        t3, esc3, rep3, _ = message_policy("Any chance we can get into the room a couple of hours before check-in?")
+        self.assertIn("early_checkin", t3)
+        self.assertFalse(esc3)
+        self.assertFalse(rep3)
+        # Extended anti-promise guard.
+        for bad in [
+            "We're happy to refund your stay.",
+            "You'll get a full refund shortly.",
+            "Your refund has been processed.",
+        ]:
+            safe = enforce_no_refund_promise(bad)
+            self.assertIn("manager", safe.lower())
+            self.assertNotIn("processed", safe.lower())
+        # Keep-below / keep-above bounds and multi-floor list.
+        from policy import preference_details
+        d_below = preference_details({"room_type": "single", "comment": "Please keep me below floor 3."})
+        self.assertEqual(d_below["avoid_floors"], {3, 4})
+        d_above = preference_details({"room_type": "single", "comment": "Please put us above floor 2."})
+        self.assertEqual(d_above["avoid_floors"], {1, 2})
+        d_list = preference_details({"room_type": "single", "comment": "Floors 1, 2, or 3 work for us."})
+        self.assertEqual(d_list["floors"], {1, 2, 3})
+
 
 class IntegrationTests(unittest.TestCase):
     def test_hold_blocks_cleaning_and_repairs_block_allocation(self):
@@ -433,6 +467,78 @@ class IntegrationTests(unittest.TestCase):
         agent.schedule_cleaning()
         self.assertNotIn("W", agent.staying)
         self.assertIn(("/clean", {"room": 301}), calls)
+
+    def test_evacuate_floor_timed_release_and_booking_changed_from_to_and_429_reply(self):
+        rooms_state = {
+            301: room(301, "single", clean=True, occupant="G1"),
+            304: room(304, "double", clean=True, occupant="G2"),
+            201: room(201, "single", clean=True),
+            203: room(203, "double", clean=True),
+        }
+        reply_statuses = [503, 429, 200]
+        reply_attempts = []
+
+        class EdgeApi:
+            hotel_time = "13:00"
+            def get(self, ep):
+                return {"rooms": [dict(r) for r in rooms_state.values()]}
+            def post(self, ep, payload):
+                if ep == "/assign":
+                    bid, nr = payload["booking_id"], payload["room"]
+                    for r in rooms_state.values():
+                        if r["occupied_by"] == bid:
+                            r["occupied_by"] = None
+                            r["clean"] = False
+                    rooms_state[nr]["occupied_by"] = bid
+                elif ep == "/reply":
+                    reply_attempts.append(payload["message_id"])
+                    code = reply_statuses.pop(0)
+                    if code != 200:
+                        raise ApiError(code)
+                return {"ok": True}
+
+        agent = HotelAgent(EdgeApi())
+        agent.clock()
+        agent.bookings = {
+            "G1": {"booking_id": "G1", "room_type": "single"},
+            "G2": {"booking_id": "G2", "room_type": "double"},
+        }
+        agent.command("evacuate-floor 3 --clean --until 18:00")
+        self.assertIn(3, agent.hold_floors)
+        self.assertNotIn(301, agent.hold_rooms)
+        self.assertNotIn(304, agent.hold_rooms)
+        agent.now = 18 * 60
+        agent.check_timed_holds()
+        self.assertNotIn(3, agent.hold_floors)
+        self.assertFalse(agent._room_assign_blocked(301, 3))
+        self.assertFalse(agent._room_assign_blocked(304, 3))
+
+        # booking.changed with {"from": ..., "to": ...} field diffs.
+        agent.event({
+            "event_id": "BC1",
+            "type": "booking.changed",
+            "occurred_at": "18:05",
+            "data": {"booking_id": "G1", "changes": {"room_type": {"from": "single", "to": "double"}, "step_free": {"from": False, "to": True}}},
+        })
+        self.assertEqual(agent.bookings["G1"]["room_type"], "double")
+        self.assertTrue(agent.bookings["G1"]["step_free"])
+
+        # 503 then 429 on /reply must NOT falsely mark message as replied!
+        agent.event({
+            "event_id": "MR1",
+            "type": "message.received",
+            "occurred_at": "18:06",
+            "data": {"message_id": "M99", "booking_id": "G1", "text": "What time is checkout?"},
+        })
+        agent.reply()
+        self.assertNotIn("M99", agent.replied)
+        agent.cooldown.clear()
+        agent.reply()  # hits 429
+        self.assertNotIn("M99", agent.replied)
+        agent.cooldown.clear()
+        agent.reply()  # hits 200
+        self.assertIn("M99", agent.replied)
+        self.assertEqual(reply_attempts, ["M99", "M99", "M99"])
 
 
 if __name__ == "__main__":

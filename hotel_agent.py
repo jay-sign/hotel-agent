@@ -158,7 +158,8 @@ def format_notice_suggestions(analysis: dict) -> list[str]:
 
     if rooms and (
         "prep_rooms" in actions
-        or (requires_clean and ({"hold_room", "move_guest", "clean_room"} & actions))
+        or "move_guest" in actions
+        or (requires_clean and ({"hold_room", "clean_room"} & actions))
     ):
         rooms_str = " ".join(str(r) for r in rooms)
         no_clean_flag = "" if (requires_clean or "prep_rooms" in actions) else " --no-clean"
@@ -547,7 +548,11 @@ class HotelAgent:
                 key = str(raw_key) if raw_key is not None else None
             self.merge_booking(raw_key, data)
             if isinstance(nested, dict):
-                changes = nested.get("to") if isinstance(nested.get("to"), dict) else nested
+                raw_changes = nested.get("to") if isinstance(nested.get("to"), dict) else nested
+                changes = {
+                    k: (v["to"] if isinstance(v, dict) and "to" in v else v)
+                    for k, v in raw_changes.items()
+                }
                 self.merge_booking(raw_key, changes)
             if isinstance(data.get("field"), str) and ("value" in data or "new_value" in data):
                 self.merge_booking(raw_key, {data["field"]: data.get("new_value", data.get("value"))})
@@ -694,6 +699,8 @@ class HotelAgent:
                         " with an unknown outcome" if error.ambiguous else "")
             if error.status in {401, 403, 404}:
                 raise
+            if error.status == 429:
+                return "rate_limited"
             return "uncertain" if error.ambiguous else "rejected"
         LOG.info("%s %s for %s -> %s", self.api.hotel_time, endpoint, target, payload)
         return "ok"
@@ -920,7 +927,7 @@ class HotelAgent:
             room = self.rooms[number]
             dirty_at = self.dirty_since[number]
             is_priority = number in self.priority_clean_rooms
-            overdue_soon = self.now >= dirty_at + 240 - CLEAN_MINUTES
+            overdue_soon = self.now >= dirty_at + 240 - 2 * CLEAN_MINUTES
             costs = [room_cost(booking, room, False) for booking in waiting]
             fits = [cost for cost in costs if cost is not None]
             return (not is_priority, not overdue_soon, not fits, dirty_at, min(fits, default=0))
@@ -952,14 +959,22 @@ class HotelAgent:
         except ApiError as error:
             LOG.warning("rooms refresh during crisis command got %s; using cached snapshot.", error)
 
-    def _prep_rooms(self, target_rooms: list[int], *, clean: bool = True, until_min: int | None = None):
+    def _prep_rooms(
+        self,
+        target_rooms: list[int],
+        *,
+        clean: bool = True,
+        until_min: int | None = None,
+        hold_individually: bool = True,
+    ):
         target_set = set(target_rooms)
         for r in target_rooms:
-            self.hold_rooms.add(r)
+            if hold_individually:
+                self.hold_rooms.add(r)
+                if until_min is not None:
+                    self.timed_holds["room"][r] = until_min
             if clean:
                 self.priority_clean_rooms.add(r)
-            if until_min is not None:
-                self.timed_holds["room"][r] = until_min
         self._mark_state_changed()
 
         self._safe_refresh_rooms()
@@ -1054,7 +1069,11 @@ class HotelAgent:
             ]
             if ready_to_retry:
                 self._evac_retry_after = time.monotonic() + 2.5
-                self._prep_rooms(ready_to_retry, clean=any(r in self.priority_clean_rooms for r in ready_to_retry))
+                self._prep_rooms(
+                    ready_to_retry,
+                    clean=any(r in self.priority_clean_rooms for r in ready_to_retry),
+                    hold_individually=False,
+                )
 
     def _evacuate_floor(self, floor: int, *, clean: bool = False, until_min: int | None = None):
         self.hold_floors.add(floor)
@@ -1076,7 +1095,7 @@ class HotelAgent:
             if clean:
                 self.schedule_cleaning()
             return
-        self._prep_rooms([r for _, r in occupants], clean=clean, until_min=None)
+        self._prep_rooms([r for _, r in occupants], clean=clean, until_min=None, hold_individually=False)
 
     def _manual_reply(self, args: list[str]):
         if len(args) == 1:

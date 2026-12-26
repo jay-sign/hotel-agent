@@ -45,7 +45,11 @@ CRITICAL_SAFETY = [
     r"\b(?:trapped|locked\s+(?:in|inside)|stuck\s+(?:in|inside)\s+(?:the\s+)?(?:bathroom|elevator|lift|room|toilet)|"
     r"(?:elevator|lift)\s+(?:got\s+)?stuck|can'?t\s+(?:get|go)\s+out|cannot\s+(?:get|go)\s+out)\b",
     r"\b(?:intruder|forcing\s+(?:open\s+)?(?:my|the|our)\s+door|force\s+open\s+(?:my|the|our)\s+door|"
+    r"break[ -]?in|robbed|banging\s+on\s+(?:my|our|the)\s+door|"
     r"threat\w*|violent|assault|tampered\s+with\s+(?:our|my|the)\s+(?:deadbolt|lock))\b",
+    r"\b(?:fell\s+down\s+(?:the\s+)?stairs|scald(?:ed|ing)|got\s+burned|sprained|twisted\s+(?:my|his|her|our|their)\s+ankle|"
+    r"anaphyla\w*|bee\s+sting|spider\s+bite|poison\w*|ceiling\s+(?:tile\s+)?fell)\b",
+    r"\bsewage\s+(?:leak\w*|flood\w*|backup|overflow\w*)\b",
     r"\bdeadbolt\b.{0,20}\b(?:broken|tampered|won'?t\s+lock|doesn'?t\s+lock)\b",
     r"\b(?:door|lock)\b.{0,30}\b(?:won'?t|doesn'?t|will\s+not|can'?t|cannot)\s+(?:lock|latch)\b",
     r"\bwater\b.{0,35}\b(?:light\s+fixture|ceiling|electri\w*|socket|outlet|power\s+strip|plug)\b",
@@ -77,7 +81,8 @@ SOFT_SAFETY = [
 SOFT_REFUND = [
     r"\b(?:partial\s+discount|discount\s+off|comp(?:ed|ing)?\s+(?:tonight|the|my|our|this)(?:'s)?\s*(?:stay|night|room)|"
     r"issue\s+a\s+credit|(?:store|hotel)\s+credit|waiv\w*\s+(?:the\s+)?(?:charges?|fees?|bill|night)|"
-    r"(?:charges?|fees?|bill|night|stay)\s+waived|"
+    r"(?:charges?|fees?|bill|night|stay)\s+waived|reduce\s+(?:the|my|our)\s+(?:rate|bill|price)|money\s+off|"
+    r"overcharged|charged\s+(?:twice|incorrectly)|"
     r"\d+\s*%\s*off|knock\s+\d+%?\s*off|take\s+(?:this|it|that)\s+off\s+(?:my|our|the)\s+(?:invoice|bill|charge)|"
     r"compensat\w*|free\s+night\s+voucher)\b",
 ]
@@ -104,6 +109,7 @@ _ROOM_PROBLEM_POSITIVE = [
 _REPAIR_PATTERNS = [
     r"\b(?:broken|not\s+working|doesn'?t\s+work|will\s+not\s+work|won'?t\s+(?:open|close|flush|lock|latch|turn\s+on|unlock|heat|cool|drain))\b",
     r"\b(?:leak\w*|clog\w*|slow\s+drain|drains?\s+(?:super\s+)?slowly|blocked\s+(?:drain|toilet|sink|pipe|shower)|overflow\w*)\b",
+    r"\b(?:room|bathroom|toilet|tub|floor|carpet|sink|hallway)\b.{0,25}\bflood\w*|\bflood\w*.{0,20}\b(?:room|bathroom|hall|floor|carpet|shower|tub|power\s+strip|socket|outlet)\b",
     r"\b(?:pipe|tap|faucet|shower\s*head|window\s+handle|handle|door\s+knob|railing|deadbolt)\b.{0,25}\b(?:burst|fell\s+off|came\s+off|snapped|loose|broken|cracked|leaking|won'?t)\b",
     r"\b(?:no\s+hot\s+water|no\s+(?:air\s+conditioning|heat|power|water|ac|a/c)|out\s+of\s+order|faulty|drip\w*)\b",
     r"\b(?:not\s+(?:cooling|heating|flushing|keeping\s+anything\s+cool|draining)|isn'?t\s+(?:cooling|heating|flushing|keeping\s+(?:anything\s+)?cool|draining)|blows?\s+(?:only\s+)?warm\s+air|keeps?\s+running(?:\s+non-?stop)?)\b",
@@ -119,10 +125,11 @@ _OUTDOOR_FLOOD_GUARD_RE = re.compile(r"\b(?:outside|forecast|weather|rain|storm|
 
 _RULES_OTHER = {
     "noise": r"\b(?:nois\w*|loud\w*|shouting|banging|music|partying|keep\w*\s+(?:me|us)\s+awake)\b",
-    "late_arrival": r"\b(?:late\s+arrival|arriv\w*\s+late|late\s+check[ -]?in|after\s+midnight|running\s+late|delayed|arriv\w*.{0,28}(?:late|tonight|after\s+\d{1,2}|2[0-3]:\d{2}))\b",
-    "early_checkin": r"\b(?:early\s+check[ -]?in|check\s+in\s+early|arriv\w*\s+early|early\s+arrival|get\s+(?:the|our|my)\s+room\s+(?:at|by)\s+(?:[6-9]|1[0-2])\s*(?:am|:00)|check[ -]?in.{0,24}(?:before|earlier)|room\s+ready.{0,26}(?:early|before))\b",
+    "late_arrival": r"\b(?:late\s+arrival|arriv\w*\s+late|late\s+check[ -]?in|after\s+midnight|running\s+late|delayed|coming\s+in\s+(?:late|after\s+\d{1,2})|arriv\w*.{0,28}(?:late|tonight|after\s+\d{1,2}|2[0-3]:\d{2}))\b",
+    "early_checkin": r"\b(?:early\s+check[ -]?in|check\s+in\s+early|arriv\w*\s+early|early\s+arrival|get\s+(?:the|our|my)\s+room\s+(?:at|by)\s+(?:[6-9]|1[0-2])\s*(?:am|:00)|get\s+(?:into|in)\s+(?:the|our|my)\s+room.{0,30}(?:early|before)|(?:before|earlier\s+than)\s+(?:standard\s+)?check[ -]?in|check[ -]?in.{0,24}(?:before|earlier)|room\s+ready.{0,26}(?:early|before))\b",
     "lost_property": (
         r"\b(?:lost\s+(?:my|our|his|her|the|a)\s+(?!patience|way|track|mind|temper)\w+|"
+        r"(?:misplaced|dropped)\s+(?:my|our|his|her|the|a)\s+\w+|"
         r"left\s+(?:my|our|his|her|the|a)?.{0,35}(?:behind|in\s+(?:the|my|our)\s+(?:room|lobby|hallway|bar|restaurant|breakfast\s+area|reception)|at\s+(?:the\s+)?hotel)|"
         r"forgot\s+(?:my|our|his|her|the|a)\s+(?!what|how|when|where|why|if|to\b)\w+|"
         r"missing\s+(?:bag|luggage|suitcase|phone|wallet|passport|charger|laptop|keys?|watch|ring|glasses)|"
@@ -136,8 +143,11 @@ _QUESTION_HINT_RE = re.compile(
     re.I,
 )
 _FORBIDDEN_REFUND_PROMISE_RE = re.compile(
-    r"\b(?:we(?:'ll|\s+will|\s+can|\s+have)?\s+(?:give|issue|grant|approve|process)\s+(?:you\s+)?a?\s*(?:full\s+|partial\s+)?refund|"
-    r"we(?:'ll|\s+will)\s+refund|refund\s+(?:is\s+|has\s+been\s+)?(?:approved|confirmed|guaranteed|granted)|"
+    r"\b(?:we(?:'ll|\s+will|\s+can|\s+have|\s+are\s+happy\s+to|\s*'re\s+happy\s+to)?\s+(?:give|issue|grant|approve|process)\s+(?:you\s+)?a?\s*(?:full\s+|partial\s+)?refund|"
+    r"(?:we|i)(?:'ll|\s+will|\s+can|\s*'re\s+happy\s+to|\s+am\s+happy\s+to)\s+refund|"
+    r"you(?:'ll|\s+will|\s+are\s+going\s+to)\s+(?:receive|get)\s+a?\s*(?:full\s+|partial\s+)?refund|"
+    r"we(?:'ll|\s+will)\s+return\s+your\s+money|"
+    r"refund\s+(?:is\s+|has\s+been\s+)?(?:approved|confirmed|guaranteed|granted|processed)|"
     r"promise\s+(?:a\s+|your\s+)?(?:refund|money\s+back)|agree\s+to\s+(?:a\s+)?refund|"
     r"here\s+is\s+your\s+refund|money\s+back\s+(?:is\s+)?(?:approved|guaranteed))\b",
     re.I,
@@ -171,22 +181,26 @@ def _match_unnegated(text: str, patterns: list[str], *, check_suffix: bool = Fal
 
 
 def _room_problem_match(text: str, patterns: list[str]) -> bool:
-    # For room problems, allow "not working" / "no hot water" / "won't close" inside the match itself
-    # while rejecting "nothing is broken", "not a room problem", "already fixed".
-    if _ALREADY_RESOLVED_RE.search(text) or _REPAIR_ETA_ONLY_RE.match(text):
+    # Filter per clause so "The sink is already fixed. Also my AC is broken!" still catches the AC.
+    if _REPAIR_ETA_ONLY_RE.match(text):
         return False
-    for pattern in patterns:
-        for m in re.finditer(pattern, text, re.I):
-            phrase = m.group(0).lower()
-            if "flood" in phrase and _OUTDOOR_FLOOD_GUARD_RE.search(text):
-                continue
-            if phrase.startswith(("not ", "no ", "won't", "doesn't", "will not")):
+    clauses = [c.strip() for c in re.split(r"[.!?;]+", text) if c.strip()]
+    active_clauses = [c for c in clauses if not _ALREADY_RESOLVED_RE.search(c)]
+    if not active_clauses:
+        return False
+    for clause in active_clauses:
+        for pattern in patterns:
+            for m in re.finditer(pattern, clause, re.I):
+                phrase = m.group(0).lower()
+                if "flood" in phrase and _OUTDOOR_FLOOD_GUARD_RE.search(clause):
+                    continue
+                if phrase.startswith(("not ", "no ", "won't", "doesn't", "will not")):
+                    return True
+                before = clause[max(0, m.start() - 28):m.start()]
+                # Allow "AC is not working", block "nothing is broken" / "not broken"
+                if re.search(r"\b(?:nothing(?:'s|\s+is)?|not|never|no|aren'?t|isn'?t)\s+$", before, re.I):
+                    continue
                 return True
-            before = text[max(0, m.start() - 28):m.start()]
-            # Allow "AC is not working", block "nothing is broken" / "not broken"
-            if re.search(r"\b(?:nothing(?:'s|\s+is)?|not|never|no|aren'?t|isn'?t)\s+$", before, re.I):
-                continue
-            return True
     return False
 
 
@@ -212,16 +226,43 @@ def _floor_mentions(comment: str) -> tuple[set[int], set[int], bool]:
     def record(floor: int, start: int, end: int):
         nonlocal hard
         before = comment[max(0, start - 34):start]
-        # Handle bounds like "nothing above the second floor" (avoid > floor) or "nothing below floor 3" (avoid < floor).
-        if re.search(r"\b(?:nothing|no\s+rooms?)\s+above\s+(?:the\s+)?$|\bno\s+higher\s+than\s+(?:the\s+)?$|\bat\s+most\s+(?:the\s+)?$", before, re.I):
+        # Inclusive bounds ("nothing above floor 2" / "at most floor 2" -> avoid > floor)
+        if re.search(
+            r"\b(?:nothing|no\s+rooms?)\s+above\s+(?:the\s+)?$|"
+            r"\bno\s+higher\s+than\s+(?:the\s+)?$|\bat\s+most\s+(?:the\s+)?$",
+            before, re.I,
+        ):
             avoid.update(range(floor + 1, 5))
             if not preferred:
                 preferred.update(range(1, floor + 1))
             return
-        if re.search(r"\b(?:nothing|no\s+rooms?)\s+below\s+(?:the\s+)?$|\bno\s+lower\s+than\s+(?:the\s+)?$|\bat\s+least\s+(?:the\s+)?$", before, re.I):
+        # Strict upper bound ("keep me below floor 3" -> avoid >= floor)
+        if re.search(
+            r"(?<!don't )(?<!not )(?<!never )\b(?:keep|put|stay|place)\s+(?:me|us)\s+below\s+(?:the\s+)?$",
+            before, re.I,
+        ):
+            avoid.update(range(floor, 5))
+            if not preferred:
+                preferred.update(range(1, floor))
+            return
+        # Inclusive bounds ("nothing below floor 3" / "at least floor 3" -> avoid < floor)
+        if re.search(
+            r"\b(?:nothing|no\s+rooms?)\s+below\s+(?:the\s+)?$|"
+            r"\bno\s+lower\s+than\s+(?:the\s+)?$|\bat\s+least\s+(?:the\s+)?$",
+            before, re.I,
+        ):
             avoid.update(range(1, floor))
             if not preferred:
                 preferred.update(range(floor, 5))
+            return
+        # Strict lower bound ("stay above floor 2" -> avoid <= floor)
+        if re.search(
+            r"(?<!don't )(?<!not )(?<!never )\b(?:keep|put|stay|place)\s+(?:me|us)\s+above\s+(?:the\s+)?$",
+            before, re.I,
+        ):
+            avoid.update(range(1, floor + 1))
+            if not preferred:
+                preferred.update(range(floor + 1, 5))
             return
         if _is_negated(comment, start, end, check_suffix=True):
             avoid.add(floor)
@@ -244,11 +285,10 @@ def _floor_mentions(comment: str) -> tuple[set[int], set[int], bool]:
     for word, number in FLOORS.items():
         for m in re.finditer(rf"\b(?:{word}[ -]floor|{number}(?:st|nd|rd|th)[ -]floor)\b", comment, re.I):
             record(number, m.start(), m.end())
-    # Match "floor 3", "floor 2 or 3", "floors 2 or 3", "floors 2 and 3"
-    for m in re.finditer(r"\bfloors?\s*([1-4])(?:\s*(?:or|and|/|,)\s*(?:floor\s*)?([1-4]))?\b", comment, re.I):
-        record(int(m[1]), m.start(), m.end())
-        if m[2]:
-            record(int(m[2]), m.start(), m.end())
+    # Match "floor 3", "floor 2 or 3", "floors 1, 2, or 3"
+    for m in re.finditer(r"\bfloors?\s*([1-4](?:(?:\s*,\s*(?:or|and)\b|\s*(?:,|or|and|/))\s*(?:floor\s*)?[1-4])*)\b", comment, re.I):
+        for digit in re.findall(r"[1-4]", m[1]):
+            record(int(digit), m.start(), m.end())
     for m in re.finditer(r"\b(?:ground[ -]floor|lowest\s+floor)\b", comment, re.I):
         record(1, m.start(), m.end())
     for m in re.finditer(r"\b(?:top[ -]floor|highest\s+floor)\b", comment, re.I):
@@ -535,7 +575,8 @@ def message_policy(text, interpretation=None):
     raw_text = str(text)
     norm_text = raw_text.lower().replace("’", "'")
 
-    already_resolved = bool(_ALREADY_RESOLVED_RE.search(norm_text))
+    clauses = [c.strip() for c in re.split(r"[.!?;]+", norm_text) if c.strip()]
+    all_resolved = bool(clauses) and all(_ALREADY_RESOLVED_RE.search(c) or not _room_problem_match(c, _ROOM_PROBLEM_POSITIVE) for c in clauses) and any(_ALREADY_RESOLVED_RE.search(c) for c in clauses)
     tier1_safety = _match_unnegated(norm_text, CRITICAL_SAFETY, check_suffix=True)
     tier1_refund = _match_unnegated(norm_text, CRITICAL_REFUND, check_suffix=True)
     soft_safety = tier1_safety or _match_unnegated(norm_text, SOFT_SAFETY, check_suffix=True)
@@ -557,7 +598,7 @@ def message_policy(text, interpretation=None):
         topics.append("question")
     topics = list(dict.fromkeys(topics))
 
-    repair = tier1_repair and bool({"room_problem", "safety"} & set(topics)) and not already_resolved
+    repair = tier1_repair and bool({"room_problem", "safety"} & set(topics)) and not all_resolved
     if repair and "room_problem" not in topics:
         topics.append("room_problem")
 

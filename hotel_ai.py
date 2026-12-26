@@ -102,8 +102,10 @@ SYSTEM_PROMPTS = {
         "- If specific rooms must be empty AND clean by a deadline (e.g. inspector/maintenance), use "
         "action_types=['prep_rooms'], affected_rooms=[...], requires_clean=true, deadline='HH:MM', "
         "and set duration_minutes if a hold length is stated (e.g. 60 for one hour).\n"
+        "- If rooms must be vacated/empty WITHOUT cleaning, use action_types=['move_guest','hold_room'], requires_clean=false.\n"
         "- If a whole floor must be emptied, use 'evacuate_floor' (plus 'hold_floor' or 'hold_assign_floor').\n"
         "- If arrivals only are blocked on a floor (guests may stay), use 'hold_assign_floor'.\n"
+        "- If cleaning must stop on a floor, use 'clean_floor_hold'.\n"
         "- If a cleaner is sick/unavailable, use 'cap_cleaners' and set max_cleaners (0, 1, or 2).\n"
         "- If repair person is unavailable, use 'pause_repairs' and set repair_paused=true.\n"
         "- Set release_at ('HH:MM') if an explicit end time is mentioned."
@@ -119,9 +121,10 @@ _TRIVIAL_COMMENT_RE = re.compile(
 )
 _URGENT_MSG_HINT_RE = re.compile(
     r"\b(?:spark|smoke|smok(?:e|ing)|fire|gas|fume|shock|wir(?:e|ing)|bleed|blood|hurt|injur|faint|unconscious|"
-    r"trapped|stuck|locked\s+(?:in|inside)|can'?t\s+get\s+out|glass|intruder|force\s+open|violent|threat|"
+    r"trapped|stuck|locked\s+(?:in|inside)|can'?t\s+get\s+out|glass|intruder|force\s+open|break[ -]?in|"
+    r"banging\s+on\s+(?:my|our|the)\s+door|violent|threat|burning|ceiling|sag|sewage|scald|fell\s+down|"
     r"deadbolt|tamper|carbon\s+monoxide|co\s+alarm|railing|allergic|light\s+fixture|power\s+strip|"
-    r"won'?t\s+(?:lock|latch))\b",
+    r"water.{0,35}(?:socket|outlet|electri)|won'?t\s+(?:lock|latch))\b",
     re.I,
 )
 
