@@ -27,6 +27,7 @@ from policy import (
     enforce_no_refund_promise,
     extract_target_room,
     flag,
+    is_critical_safety,
     message_policy,
     preference_details,
     room_cost,
@@ -603,13 +604,13 @@ class HotelAgent:
                 self.messages.setdefault(message_key, (data, occurred, topics, escalate, repair, reply))
                 if self.advisor and message_key not in self.message_analysis:
                     booking = self.bookings.get(str(data.get("booking_id")), {})
-                    urgent = ("safety" in topics) or is_urgent_message(data.get("text"))
+                    urgent = is_critical_safety(data.get("text")) or is_urgent_message(data.get("text"))
                     ctx = {
                         "room_type": booking.get("room_type"),
                         "assigned_room": self.room_for(data.get("booking_id")),
                     }
                     job = self._submit_ai("message", data.get("text"), booking.get("guest"), urgent=urgent, context=ctx)
-                    wait = 0 if "safety" in topics else 12
+                    wait = 0 if is_critical_safety(data.get("text")) else 12
                     self.message_analysis[message_key] = (job, time.monotonic() + wait)
         elif kind == "notice":
             self.notice = str(data.get("text") or data.get("message") or event.get("text") or data)

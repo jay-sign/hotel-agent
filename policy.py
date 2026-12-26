@@ -81,7 +81,7 @@ SOFT_SAFETY = [
 SOFT_REFUND = [
     r"\b(?:partial\s+discount|discount\s+off|comp(?:ed|ing)?\s+(?:tonight|the|my|our|this)(?:'s)?\s*(?:stay|night|room)|"
     r"issue\s+a\s+credit|(?:store|hotel)\s+credit|waiv\w*\s+(?:the\s+)?(?:charges?|fees?|bill|night)|"
-    r"(?:charges?|fees?|bill|night|stay)\s+waived|reduce\s+(?:the|my|our)\s+(?:rate|bill|price)|money\s+off|"
+    r"(?:charges?|fees?|bill|night|stay)\s+waived|reduce\s+(?:the|my|our)\s+(?:room\s+)?(?:rate|bill|price)|money\s+off|"
     r"overcharged|charged\s+(?:twice|incorrectly)|"
     r"\d+\s*%\s*off|knock\s+\d+%?\s*off|take\s+(?:this|it|that)\s+off\s+(?:my|our|the)\s+(?:invoice|bill|charge)|"
     r"compensat\w*|free\s+night\s+voucher)\b",
@@ -93,6 +93,7 @@ _ROOM_PROBLEM_POSITIVE = [
     r"\b(?:leak\w*|clog\w*|slow\s+drain|drains?\s+(?:super\s+)?slowly|blocked\s+(?:drain|toilet|sink|pipe|shower)|overflow\w*)\b",
     r"\b(?:room|bathroom|toilet|tub|floor|carpet|sink|hallway)\b.{0,25}\bflood\w*",
     r"\b(?:pipe|tap|faucet|shower\s*head|window\s+handle|handle|door\s+knob|railing|deadbolt)\b.{0,25}\b(?:burst|fell\s+off|came\s+off|snapped|loose|broken|cracked|leaking|won'?t)\b",
+    r"\bceiling\s+(?:tile\s+)?fell\b|\bsewage\s+(?:leak\w*|flood\w*|backup|overflow\w*)\b",
     r"\b(?:dirty|mou?ld|stain\w*|no\s+hot\s+water|no\s+(?:air\s+conditioning|heat|power|water|ac|a/c)|too\s+(?:hot|cold))\b",
     r"\b(?:bad|foul|horrible|awful|terrible|musty|damp|weird|strong|sewage|gas)\s+smell\b",
     r"\bsmell(?:s|ing)?\s+(?:of\s+(?:natural\s+)?gas|like\s+(?:gas|smoke|sewage|mould|mold)|bad|awful|terrible|foul|musty|horrible|burnt|burning)\b",
@@ -111,11 +112,13 @@ _REPAIR_PATTERNS = [
     r"\b(?:leak\w*|clog\w*|slow\s+drain|drains?\s+(?:super\s+)?slowly|blocked\s+(?:drain|toilet|sink|pipe|shower)|overflow\w*)\b",
     r"\b(?:room|bathroom|toilet|tub|floor|carpet|sink|hallway)\b.{0,25}\bflood\w*|\bflood\w*.{0,20}\b(?:room|bathroom|hall|floor|carpet|shower|tub|power\s+strip|socket|outlet)\b",
     r"\b(?:pipe|tap|faucet|shower\s*head|window\s+handle|handle|door\s+knob|railing|deadbolt)\b.{0,25}\b(?:burst|fell\s+off|came\s+off|snapped|loose|broken|cracked|leaking|won'?t)\b",
+    r"\bceiling\s+(?:tile\s+)?fell\b|\bsewage\s+(?:leak\w*|flood\w*|backup|overflow\w*)\b",
     r"\b(?:no\s+hot\s+water|no\s+(?:air\s+conditioning|heat|power|water|ac|a/c)|out\s+of\s+order|faulty|drip\w*)\b",
     r"\b(?:not\s+(?:cooling|heating|flushing|keeping\s+anything\s+cool|draining)|isn'?t\s+(?:cooling|heating|flushing|keeping\s+(?:anything\s+)?cool|draining)|blows?\s+(?:only\s+)?warm\s+air|keeps?\s+running(?:\s+non-?stop)?)\b",
     r"\b(?:(?:radiator|heater)\s+is\s+ice\s+cold|ice\s+cold\s+(?:radiator|heater|water))\b",
     r"\b(?:lamp|light|tv|screen|safe|keypad|kettle|fridge|aircon|a/c|ac|heater|radiator)\b.{0,30}\b(?:flicker\w*|died|dead|black|unresponsive|not\s+keeping|smok(?:e|ing)|melted|broken|not\s+working|cracked)\b",
     r"\b(?:bare|exposed)\s+(?:wire|wires|wiring)\b|\bsparks?\b|\bfumes\b|\bburning\s+smell\b|\b(?:power\s+socket|outlet)\b.{0,25}\b(?:burn\w*|smok\w*|spark\w*|hot|melt\w*)|\bwater\b.{0,35}\b(?:light\s+fixture|ceiling|socket|outlet|power\s+strip)\b",
+    r"\bceiling\s+(?:tile\s+)?fell\b|\bsewage\s+(?:leak\w*|flood\w*|backup|overflow\w*)\b",
     r"\b(?:deadbolt|lock)\b.{0,20}\b(?:broken|tampered|won'?t\s+lock|doesn'?t\s+lock)\b|\btampered\s+with\b.{0,20}\b(?:deadbolt|lock)\b",
     r"\bsnapped\s+(?:right\s+)?off\b|\bcracked\b",
     r"\b(?:no\s+funciona|rot[oa]|fuga\s+de\s+agua|sin\s+agua\s+caliente|"
@@ -236,9 +239,9 @@ def _floor_mentions(comment: str) -> tuple[set[int], set[int], bool]:
             if not preferred:
                 preferred.update(range(1, floor + 1))
             return
-        # Strict upper bound ("keep me below floor 3" -> avoid >= floor)
+        # Strict upper bound ("keep me below floor 3" / "stay below floor 3" -> avoid >= floor)
         if re.search(
-            r"(?<!don't )(?<!not )(?<!never )\b(?:keep|put|stay|place)\s+(?:me|us)\s+below\s+(?:the\s+)?$",
+            r"(?<!don't )(?<!not )(?<!never )\b(?:(?:keep|put|place)\s+(?:me|us)|stay)\s+below\s+(?:the\s+)?$",
             before, re.I,
         ):
             avoid.update(range(floor, 5))
@@ -255,9 +258,9 @@ def _floor_mentions(comment: str) -> tuple[set[int], set[int], bool]:
             if not preferred:
                 preferred.update(range(floor, 5))
             return
-        # Strict lower bound ("stay above floor 2" -> avoid <= floor)
+        # Strict lower bound ("stay above floor 2" / "put us above floor 2" -> avoid <= floor)
         if re.search(
-            r"(?<!don't )(?<!not )(?<!never )\b(?:keep|put|stay|place)\s+(?:me|us)\s+above\s+(?:the\s+)?$",
+            r"(?<!don't )(?<!not )(?<!never )\b(?:(?:keep|put|place)\s+(?:me|us)|stay)\s+above\s+(?:the\s+)?$",
             before, re.I,
         ):
             avoid.update(range(1, floor + 1))
@@ -300,9 +303,62 @@ def _floor_mentions(comment: str) -> tuple[set[int], set[int], bool]:
 def preference_details(booking: dict) -> dict:
     comment = str(booking.get("comment") or "")
     low_comment = comment.lower().replace("’", "'")
-    prefs = booking.get("_ai_preferences") or {}
+    prefs = booking.get("_ai_preferences")
 
-    # Mobility / step-free (negation-aware)
+    # Structured API fields are ALWAYS enforced regardless of comment interpretation.
+    api_step_free = flag(booking.get("step_free"))
+    minimum = ROOM_TYPES.get(str(booking.get("room_type", "")).lower().strip())
+    try:
+        children = int(booking.get("children") or 0)
+    except (TypeError, ValueError):
+        children = 0
+
+    if isinstance(prefs, dict):
+        # AI-first: when Gemini succeeded on the booking comment, trust its semantic
+        # understanding directly instead of OR-ing noisy regex on top of it.
+        step_free = api_step_free or bool(prefs.get("step_free"))
+        avoid_floors = {int(f) for f in (prefs.get("avoid_floors") or []) if f in (1, 2, 3, 4)}
+        if step_free:
+            avoid_floors.discard(1)
+        floors = (
+            set()
+            if step_free
+            else {int(f) for f in (prefs.get("preferred_floors") or []) if f in (1, 2, 3, 4) and f not in avoid_floors}
+        )
+        hard_floor = bool(floors) and bool(prefs.get("hard_floor_requirement"))
+        avoid_rooms = set(prefs.get("avoid_rooms") or [])
+        cand = prefs.get("preferred_room")
+        desired = cand if (cand is not None and cand not in avoid_rooms) else None
+        near = bool(prefs.get("near_room"))
+        quiet = bool(prefs.get("quiet"))
+        low = bool(prefs.get("lower_floor"))
+        higher = bool(prefs.get("higher_floor"))
+        ai_min = ROOM_TYPES.get(prefs.get("minimum_room_type"))
+        if ai_min is not None and minimum is not None:
+            minimum = max(minimum, ai_min)
+        preferred_min_rank = minimum or 0
+        if minimum is not None and minimum < 2:
+            if children >= 2:
+                preferred_min_rank = 2
+            elif children == 1:
+                preferred_min_rank = max(preferred_min_rank, 1)
+        return {
+            "step_free": step_free,
+            "floors": floors,
+            "avoid_floors": avoid_floors,
+            "desired_room": desired,
+            "avoid_rooms": avoid_rooms,
+            "near": near,
+            "quiet": quiet,
+            "low": low,
+            "higher": higher,
+            "hard_floor": hard_floor,
+            "minimum": minimum,
+            "preferred_min_rank": preferred_min_rank,
+            "near_guest_name": prefs.get("near_guest_name"),
+        }
+
+    # Regex fallback (used only when comment is blank/trivial, or Gemini timed out / failed).
     sf_patterns = [
         r"\bwheelchair\b",
         r"\bstep[ -]?free\b",
@@ -315,58 +371,42 @@ def preference_details(booking: dict) -> dict:
         r"stroller|buggy|pram)\b",
     ]
     rule_sf = _match_unnegated(low_comment, sf_patterns, check_suffix=True)
-    # "no stairs" itself starts with "no ", so _match_unnegated handles it when check_suffix applies:
     if re.search(r"\bno\s+stairs\b(?!\s+(?:issue|problem))", low_comment) and not re.search(
         r"\b(?:don'?t|do\s+not|not)\s+(?:mind|need|have).{0,15}no\s+stairs\b", low_comment
     ):
         rule_sf = True
-    step_free = flag(booking.get("step_free")) or rule_sf or bool(prefs.get("step_free"))
+    step_free = api_step_free or rule_sf
 
     # Floors & avoid_floors (soft "low floor" does NOT add floor 1 to hard floors!)
-    rule_floors, rule_avoid_floors, rule_hard_floor = _floor_mentions(low_comment)
-    avoid_floors = set(rule_avoid_floors) | set(prefs.get("avoid_floors", []))
-    floors = set(rule_floors)
-    if not floors and not step_free:
-        floors = {f for f in prefs.get("preferred_floors", []) if f not in avoid_floors}
+    floors, avoid_floors, hard_floor = _floor_mentions(low_comment)
     if step_free:
         avoid_floors.discard(1)
-    floors -= avoid_floors
-    hard_floor = rule_hard_floor or (bool(floors) and bool(prefs.get("hard_floor_requirement")))
+        floors = set()
+    else:
+        floors -= avoid_floors
 
     # Rooms & avoid_rooms
     desired = None
-    avoid_rooms = set(prefs.get("avoid_rooms", []))
+    avoid_rooms = set()
     for m in re.finditer(r"\broom\s*#?\s*([1-4]0[1-5])\b", low_comment):
         rnum = int(m[1])
         if _is_negated(low_comment, m.start(), m.end(), check_suffix=True):
             avoid_rooms.add(rnum)
         elif desired is None:
             desired = rnum
-    if desired is None:
-        cand = prefs.get("preferred_room")
-        if cand is not None and cand not in avoid_rooms:
-            desired = cand
-    near = bool(re.search(r"\b(?:near|next\s+to|adjacent\s+to|close\s+to|same\s+floor\s+as|across\s+from)\b", low_comment)) or bool(prefs.get("near_room"))
-    quiet = _match_unnegated(low_comment, [r"\b(?:quiet|away\s+from\s+(?:the\s+)?(?:street|noise|lift|elevator)|light\s+sleeper|migraine)\b"]) or bool(prefs.get("quiet"))
-    low = _match_unnegated(low_comment, [r"\b(?:low\s+floor|lower\s+floor|near\s+(?:the\s+)?(?:entrance|reception))\b"]) or bool(prefs.get("lower_floor"))
-    higher = _match_unnegated(low_comment, [r"\b(?:upper\s+floor|higher\s+floor|high\s+floor|top\s+floor)\b"]) or bool(prefs.get("higher_floor"))
+    near = bool(re.search(r"\b(?:near|next\s+to|adjacent\s+to|close\s+to|same\s+floor\s+as|across\s+from)\b", low_comment))
+    quiet = _match_unnegated(low_comment, [r"\b(?:quiet|away\s+from\s+(?:the\s+)?(?:street|noise|lift|elevator)|light\s+sleeper|migraine)\b"])
+    low = _match_unnegated(low_comment, [r"\b(?:low\s+floor|lower\s+floor|near\s+(?:the\s+)?(?:entrance|reception))\b"])
+    higher = _match_unnegated(low_comment, [r"\b(?:upper\s+floor|higher\s+floor|high\s+floor|top\s+floor)\b"])
 
     # Room size: hard minimum from booking.room_type and explicit "need/must have a double/family"
-    minimum = ROOM_TYPES.get(str(booking.get("room_type", "")).lower().strip())
     for label, rank in ROOM_TYPES.items():
         if _match_unnegated(low_comment, [rf"\b(?:need|require|must\s+have|at\s+least)\s+(?:a\s+|an\s+)?{label}(?:\s+room)?\b"]):
             minimum = max(minimum, rank) if minimum is not None else rank
     if minimum == 0 and _match_unnegated(low_comment, [r"\b(?:bigger|larger)\s+(?:bed|room)\b"]):
         minimum = 1
-    ai_min = ROOM_TYPES.get(prefs.get("minimum_room_type"))
-    if ai_min is not None and minimum is not None:
-        minimum = max(minimum, ai_min)
 
     # Children / extra-beds preference (strong soft upgrade preference, never causes walkout!)
-    try:
-        children = int(booking.get("children") or 0)
-    except (TypeError, ValueError):
-        children = 0
     kids_comment = bool(re.search(
         r"\b(?:extra\s+beds?|crib|cot|with\s+(?:[2-9]|two|three|four)\s+(?:kids?|children)|kids?\s+and|bringing\s+(?:my\s+)?(?:two|three|[2-9])\s+kids?)\b",
         low_comment,
@@ -392,7 +432,7 @@ def preference_details(booking: dict) -> dict:
         "hard_floor": hard_floor,
         "minimum": minimum,
         "preferred_min_rank": preferred_min_rank,
-        "near_guest_name": prefs.get("near_guest_name"),
+        "near_guest_name": None,
     }
 
 
@@ -571,6 +611,13 @@ def choose_assignments(
     return pairs
 
 
+def is_critical_safety(text: str | None) -> bool:
+    if not text:
+        return False
+    norm_text = str(text).lower().replace("’", "'")
+    return _match_unnegated(norm_text, CRITICAL_SAFETY, check_suffix=True)
+
+
 def message_policy(text, interpretation=None):
     raw_text = str(text)
     norm_text = raw_text.lower().replace("’", "'")
@@ -616,8 +663,12 @@ def message_policy(text, interpretation=None):
 
         if ai_resolved and not (tier1_safety and tier1_repair):
             repair = False
+        elif interpretation.get("needs_repair"):
+            repair = True
+        elif tier1_safety and tier1_repair:
+            repair = True
         else:
-            repair = bool(interpretation.get("needs_repair") or (tier1_repair and bool({"room_problem", "safety"} & set(topics))))
+            repair = False
         if repair and "room_problem" not in topics:
             topics.append("room_problem")
 
