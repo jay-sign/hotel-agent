@@ -1003,7 +1003,9 @@ class HotelAgent:
             for key, booking, old_room in known_occupants:
                 new_room = matched.get(key)
                 if new_room is None:
-                    LOG.warning("No valid replacement room found for %s (currently in %s)!", key, old_room)
+                    self.pending_evacuate_rooms.add(old_room)
+                    self._mark_state_changed()
+                    LOG.warning("No valid replacement room found for %s (currently in %s)! Queued for retry.", key, old_room)
                     continue
                 if self.apply("/assign", {"booking_id": booking["booking_id"], "room": new_room}, key) == "ok":
                     self.staying[key] = new_room

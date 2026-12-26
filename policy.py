@@ -33,7 +33,7 @@ CRITICAL_SAFETY = [
     r"\b(?:bare|exposed)\s+(?:wire|wires|wiring)\b",
     r"\bsparks?\b",
     r"\belectric\s+shock\b",
-    r"\b(?:smell(?:s|ing)?\s+(?:of\s+)?(?:natural\s+)?gas|gas\s+(?:leak|smell)|natural\s+gas)\b",
+    r"\b(?:burning\s+smell|smell(?:s|ing)?\s+(?:of\s+)?(?:burning|natural\s+gas|gas)|gas\s+(?:leak|smell)|natural\s+gas)\b",
     r"\b(?:carbon\s+monoxide|co\s+alarm)\b",
     r"\b(?:black\s+)?fumes\b",
     r"\bsmok(?:e|ing)\b(?!\s*-?\s*free|\s+(?:area|room|floor|zone|policy))",
@@ -94,7 +94,7 @@ _ROOM_PROBLEM_POSITIVE = [
     r"\b(?:out\s+of\s+order|drip\w*|not\s+(?:cooling|heating|flushing|keeping\s+anything\s+cool|draining|clean\w*)|isn'?t\s+(?:cooling|heating|flushing|keeping\s+(?:anything\s+)?cool|draining)|faulty)\b",
     r"\b(?:blows?\s+(?:only\s+)?warm\s+air|keeps?\s+running(?:\s+non-?stop)?|ice\s+cold\s+(?:radiator|heater|water)|(?:radiator|heater)\s+is\s+ice\s+cold)\b",
     r"\b(?:lamp|light|tv|screen|safe|keypad|kettle|fridge|aircon|a/c|ac|heater|radiator)\b.{0,30}\b(?:flicker\w*|died|dead|black|unresponsive|not\s+keeping|smok(?:e|ing)|melted|broken|not\s+working|cracked)\b",
-    r"\b(?:bare|exposed)\s+(?:wire|wires|wiring)\b|\bsparks?\b|\bfumes\b|\bwater\b.{0,35}\b(?:light\s+fixture|ceiling|socket|outlet|power\s+strip)\b",
+    r"\b(?:bare|exposed)\s+(?:wire|wires|wiring)\b|\bsparks?\b|\bfumes\b|\bburning\s+smell\b|\b(?:power\s+socket|outlet)\b.{0,25}\b(?:burn\w*|smok\w*|spark\w*|hot|melt\w*)|\bwater\b.{0,35}\b(?:light\s+fixture|ceiling|socket|outlet|power\s+strip)\b",
     r"\bmissing\s+(?:towels?|pillows?|blankets?)\b",
     r"\bsnapped\s+(?:right\s+)?off\b",
     r"\bcracked\b",
@@ -109,7 +109,7 @@ _REPAIR_PATTERNS = [
     r"\b(?:not\s+(?:cooling|heating|flushing|keeping\s+anything\s+cool|draining)|isn'?t\s+(?:cooling|heating|flushing|keeping\s+(?:anything\s+)?cool|draining)|blows?\s+(?:only\s+)?warm\s+air|keeps?\s+running(?:\s+non-?stop)?)\b",
     r"\b(?:(?:radiator|heater)\s+is\s+ice\s+cold|ice\s+cold\s+(?:radiator|heater|water))\b",
     r"\b(?:lamp|light|tv|screen|safe|keypad|kettle|fridge|aircon|a/c|ac|heater|radiator)\b.{0,30}\b(?:flicker\w*|died|dead|black|unresponsive|not\s+keeping|smok(?:e|ing)|melted|broken|not\s+working|cracked)\b",
-    r"\b(?:bare|exposed)\s+(?:wire|wires|wiring)\b|\bsparks?\b|\bfumes\b|\bwater\b.{0,35}\b(?:light\s+fixture|ceiling|socket|outlet|power\s+strip)\b",
+    r"\b(?:bare|exposed)\s+(?:wire|wires|wiring)\b|\bsparks?\b|\bfumes\b|\bburning\s+smell\b|\b(?:power\s+socket|outlet)\b.{0,25}\b(?:burn\w*|smok\w*|spark\w*|hot|melt\w*)|\bwater\b.{0,35}\b(?:light\s+fixture|ceiling|socket|outlet|power\s+strip)\b",
     r"\b(?:deadbolt|lock)\b.{0,20}\b(?:broken|tampered|won'?t\s+lock|doesn'?t\s+lock)\b|\btampered\s+with\b.{0,20}\b(?:deadbolt|lock)\b",
     r"\bsnapped\s+(?:right\s+)?off\b|\bcracked\b",
     r"\b(?:no\s+funciona|rot[oa]|fuga\s+de\s+agua|sin\s+agua\s+caliente|"
@@ -123,10 +123,10 @@ _RULES_OTHER = {
     "early_checkin": r"\b(?:early\s+check[ -]?in|check\s+in\s+early|arriv\w*\s+early|early\s+arrival|get\s+(?:the|our|my)\s+room\s+(?:at|by)\s+(?:[6-9]|1[0-2])\s*(?:am|:00)|check[ -]?in.{0,24}(?:before|earlier)|room\s+ready.{0,26}(?:early|before))\b",
     "lost_property": (
         r"\b(?:lost\s+(?:my|our|his|her|the|a)\s+(?!patience|way|track|mind|temper)\w+|"
-        r"left\s+(?:my|our|his|her|the|a)?.{0,35}(?:behind|in\s+(?:the|my|our)\s+room|at\s+(?:the\s+)?hotel)|"
+        r"left\s+(?:my|our|his|her|the|a)?.{0,35}(?:behind|in\s+(?:the|my|our)\s+(?:room|lobby|hallway|bar|restaurant|breakfast\s+area|reception)|at\s+(?:the\s+)?hotel)|"
         r"forgot\s+(?:my|our|his|her|the|a)\s+(?!what|how|when|where|why|if|to\b)\w+|"
         r"missing\s+(?:bag|luggage|suitcase|phone|wallet|passport|charger|laptop|keys?|watch|ring|glasses)|"
-        r"have\s+you\s+found)\b"
+        r"have\s+you\s+found|handed\s+it\s+in)\b"
     ),
 }
 _QUESTION_HINT_RE = re.compile(
@@ -316,6 +316,8 @@ def preference_details(booking: dict) -> dict:
     for label, rank in ROOM_TYPES.items():
         if _match_unnegated(low_comment, [rf"\b(?:need|require|must\s+have|at\s+least)\s+(?:a\s+|an\s+)?{label}(?:\s+room)?\b"]):
             minimum = max(minimum, rank) if minimum is not None else rank
+    if minimum == 0 and _match_unnegated(low_comment, [r"\b(?:bigger|larger)\s+(?:bed|room)\b"]):
+        minimum = 1
     ai_min = ROOM_TYPES.get(prefs.get("minimum_room_type"))
     if ai_min is not None and minimum is not None:
         minimum = max(minimum, ai_min)
