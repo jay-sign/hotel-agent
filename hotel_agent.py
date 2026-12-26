@@ -184,15 +184,18 @@ def format_notice_suggestions(analysis: dict) -> list[str]:
         for f in floors:
             suggestions.append(f"hold-assign-floor {f}{until_flag}")
     if "clean_floor_hold" in actions:
-        for f in floors:
-            suggestions.append(f"hold-clean-floor {f}{until_flag}")
-    if "repair_room" in actions:
-        for r in rooms:
-            suggestions.append(f"repair {r}")
+        if set(floors) >= {1, 2, 3, 4} and "cap_cleaners" not in actions:
+            suggestions.append(f"max-cleaners 0{until_flag}")
+        else:
+            for f in floors:
+                suggestions.append(f"hold-clean-floor {f}{until_flag}")
     if "cap_cleaners" in actions and analysis.get("max_cleaners") is not None:
         suggestions.append(f"max-cleaners {analysis['max_cleaners']}{until_flag}")
     if "pause_repairs" in actions or analysis.get("repair_paused"):
         suggestions.append(f"pause-repairs{until_flag}")
+    if "repair_room" in actions:
+        for r in rooms:
+            suggestions.append(f"repair {r}")
     return list(dict.fromkeys(suggestions))
 
 
